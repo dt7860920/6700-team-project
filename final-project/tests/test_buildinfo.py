@@ -86,8 +86,9 @@ def test_lookup_pr_failure_is_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(httpx, "get", boom)
     assert lookup_pr(BuildInfo(branch="feat/x", repo="o/r")) is None
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Resp([]))
-    assert lookup_pr(BuildInfo(branch="feat/x", repo="o/r")) is None
+    for payload in ([], ["oops"], {"message": "rate limited"}, [{"number": "7"}]):
+        monkeypatch.setattr(httpx, "get", lambda *a, payload=payload, **k: _Resp(payload))
+        assert lookup_pr(BuildInfo(branch="feat/x", repo="o/r")) is None
 
 
 def test_provider_fills_pr_in_background(monkeypatch: pytest.MonkeyPatch) -> None:

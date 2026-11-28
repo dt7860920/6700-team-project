@@ -21,6 +21,11 @@ const fence = (code: string, lang = ""): string => {
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
+// Model-written prose: escape line-leading Markdown markers so a stray ``` or "#" in a
+// description cannot open a fence/heading that swallows the rest of the report.
+const prose = (text: string): string =>
+  text.replace(/^(\s*)([`~#|>-])/gm, "$1\\$2").replace(/^(\s*\d+)\./gm, "$1\\.");
+
 export function reportTitle(scan: Scan): string {
   return `ONO scan report — ${scan.target_name ?? scan.target_id}`;
 }
@@ -68,7 +73,7 @@ export function buildMarkdown(scan: Scan, findings: Finding[]): string {
   }
 
   ordered(findings).forEach((f, i) => {
-    out.push(`### ${i + 1}. ${f.title}`, "");
+    out.push(`### ${i + 1}. ${oneLine(f.title)}`, "");
     out.push(
       `- **Severity:** ${f.severity}`,
       `- **CWE:** [${f.cwe}](${cweUrl(f.cwe)})`,
@@ -78,7 +83,7 @@ export function buildMarkdown(scan: Scan, findings: Finding[]): string {
       `- **Confidence:** ${Math.round(f.confidence * 100)}%`,
       "",
     );
-    if (f.description) out.push(f.description, "");
+    if (f.description) out.push(prose(f.description), "");
     if (f.trace.length) {
       out.push("**Source → sink trace**", "");
       f.trace.forEach((t, n) => {
@@ -133,7 +138,7 @@ export function markdownToHtml(md: string): string {
   while (i < lines.length) {
     const line = lines[i];
     const fenceOpen = /^(`{3,})(\w*)$/.exec(line);
-    if (fenceOpen) {
+    if (fenceOpen && lines.indexOf(fenceOpen[1], i + 1) > i) {
       const body: string[] = [];
       i++;
       while (i < lines.length && lines[i] !== fenceOpen[1]) body.push(lines[i++]);
@@ -183,7 +188,7 @@ export function markdownToHtml(md: string): string {
       i++;
       continue;
     }
-    if (line.trim()) html.push(`<p>${inline(line)}</p>`);
+    if (line.trim()) html.push(`<p>${inline(line.replace(/\\([`~#|>.-])/g, "$1"))}</p>`);
     i++;
   }
   return html.join("\n");

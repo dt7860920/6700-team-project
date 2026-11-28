@@ -88,9 +88,9 @@ def lookup_pr(info: BuildInfo, *, timeout_s: float = 3.0) -> int | None:
     except (httpx.HTTPError, ValueError) as exc:
         log.info("buildinfo: PR lookup for %s skipped (%s)", info.branch, exc)
         return None
-    if isinstance(pulls, list) and pulls and isinstance(pulls[0].get("number"), int):
-        return int(pulls[0]["number"])
-    return None
+    first = pulls[0] if isinstance(pulls, list) and pulls else None
+    number = first.get("number") if isinstance(first, dict) else None
+    return number if isinstance(number, int) else None
 
 
 class BuildInfoProvider:
