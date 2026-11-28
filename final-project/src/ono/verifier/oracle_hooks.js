@@ -55,6 +55,8 @@
 
 'use strict';
 
+const realExit = process.exit.bind(process);
+
 const RESULT_MARKER = 'ONO_ORACLE_RESULT ';
 const PAYLOAD_ENV = 'ONO_PAYLOAD';
 const MAX_HITS = 50;
@@ -85,6 +87,9 @@ function familyOf(cwe) {
   }
   return new Set([cwe]);
 }
+
+const RESPONSE_CWES = new Set(['CWE-79', 'CWE-80', 'CWE-91']);
+const RESPONSE_AFTER = 12;
 
 const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ash', 'ksh']);
 
@@ -137,9 +142,9 @@ class State {
     return frames;
   }
 
-  atSink(stack, { innermostOnly = false } = {}) {
+  atSink(stack, { innermostOnly = false, after = 0 } = {}) {
     let lo = this.lineStart - this.tolerance;
-    let hi = this.lineEnd + this.tolerance;
+    let hi = this.lineEnd + Math.max(this.tolerance, after);
     let frames = stack.filter((f) => !isPoc(f.file));
     if (innermostOnly) {
       frames = frames.slice(0, 1);
@@ -153,7 +158,11 @@ class State {
   record(cwe, kind, argument, tainted) {
     if (!this.active) return;
     const stack = this.repoStack();
-    const located = this.atSink(stack, { innermostOnly: !tainted });
+    // A response body is usually BUILT at the flagged line and SENT a few lines later
+    // (dvws-node users.js: XML interpolated at 220, res.send at 225), so for the response
+    // families the send may sit up to RESPONSE_AFTER lines below the flag - never above it.
+    const after = RESPONSE_CWES.has(cwe) ? RESPONSE_AFTER : 0;
+    const located = this.atSink(stack, { innermostOnly: !tainted, after });
     if (!tainted && !located) return;
     if (this.hits.length >= MAX_HITS) {
       this.truncated = true;
@@ -565,14 +574,26 @@ function installDeserialization(state, installed) {
 // Sequelize funnels every raw query through Sequelize.prototype.query BEFORE it connects; a
 // network-less jail has no database, so the driver-level hooks above never see the SQL (the
 // connection fails first). Recording here keeps the hit honest: the SQL TEXT the target built
-// is exactly what would have been sent.
+// is exactly what would have been sent. The query then resolves EMPTY instead of rejecting
+// (a harness stand-in, like the MongoDB hook): a handler that runs a setup query first
+// (dvws-node passphrase.save: CREATE TABLE, then the injectable INSERT) would otherwise jump
+// to its catch block and never reach the flagged sink. authenticate()/sync() resolve too.
 function installSequelize(state, installed) {
   const mod = tryRequire('sequelize');
   const Sequelize = mod && (mod.Sequelize || mod);
-  if (Sequelize && Sequelize.prototype && typeof Sequelize.prototype.query === 'function') {
-    wrapQueryLike(Sequelize.prototype, ['query'], state, 'sequelize');
-    installed.push('sequelize');
+  const proto = Sequelize && Sequelize.prototype;
+  if (!proto || typeof proto.query !== 'function') return;
+  proto.query = function (sql) {
+    const text = sql && typeof sql === 'object' && typeof sql.query === 'string' ? sql.query : sql;
+    if (typeof text === 'string') {
+      state.record('CWE-89', 'sequelize.query', text, state.contains(text));
+    }
+    return Promise.resolve([[], 0]);
+  };
+  for (const name of ['authenticate', 'sync', 'close']) {
+    if (typeof proto[name] === 'function') proto[name] = () => Promise.resolve();
   }
+  installed.push('sequelize');
 }
 
 // NoSQL operator injection (CWE-943), mirroring _oracle.py's pymongo hook: the canary core
@@ -857,6 +878,9 @@ function runOracle(config, root) {
   let pocError = '';
   let pocExit = 0;
   let finished = false;
+  let exitCode = null; // set when the PoC itself asked to exit
+  const ignoredExits = [];
+
   const started = process.hrtime.bigint();
 
   return new Promise((resolve) => {
@@ -878,6 +902,8 @@ function runOracle(config, root) {
         hits: state.hits,
         hits_truncated: state.truncated,
         hooks: installedHooks,
+        ignored_exits: ignoredExits.slice(0, 10),
+        exit_code: exitCode,
         poc_exit: pocExit,
         poc_error: pocError,
         poc_stdout: chunks.stdout.join('').slice(-TAIL_CHARS),
@@ -899,6 +925,23 @@ function runOracle(config, root) {
       pocError = reordered.slice(-TAIL_CHARS);
       finalize();
     }
+
+    // A target that calls process.exit() when its database is unreachable (dvws-node
+    // models/passphrase.js: `sequelize.authenticate().catch(() => process.exit(1))`) would kill
+    // the oracle before it reports - and, racing the PoC's request, before the sink runs. An
+    // exit from TARGET code while the PoC runs is an environment artifact of the network-less
+    // jail: it is ignored and recorded. An exit from the PoC ends the run (result first).
+    process.exit = (code) => {
+      const fromPoc = new Error().stack.split('\n').some((l) => l.includes(POC_ENTRY_NAME) || l.includes('.ono/poc'));
+      if (finished || fromPoc || !state.active) {
+        exitCode = code == null ? 0 : Number(code);
+        finalize();
+        return undefined;
+      }
+      const frame = state.repoStack().find((f) => !isPoc(f.file));
+      ignoredExits.push(`${frame ? `${frame.file}:${frame.line}` : 'target'} exit(${code == null ? 0 : code})`);
+      return undefined;
+    };
 
     process.once('uncaughtException', onUncaught);
     process.once('unhandledRejection', onUncaught);
@@ -932,7 +975,13 @@ function main(argv, root) {
       error: `${err && err.name ? err.name : 'Error'}: ${err && err.message ? err.message : err}`,
     }))
     .then((result) => {
-      process.stdout.write(RESULT_MARKER + JSON.stringify(result) + '\n');
+      const line = RESULT_MARKER + JSON.stringify(result) + '\n';
+      if (result && result.exit_code != null) {
+        // The PoC asked to exit: honour it only after the result line is flushed.
+        process.stdout.write(line, () => realExit(result.exit_code));
+      } else {
+        process.stdout.write(line);
+      }
     });
 }
 

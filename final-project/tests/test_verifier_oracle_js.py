@@ -642,3 +642,90 @@ def test_js_response_hook(tmp_path: Path, route: str, cwe: str, line: int, expec
         name="ws_resp",
     )
     assert proven.verified is expected
+
+
+# dvws-node passphrase.js: a setup query runs first, and the model module exits the process
+# when the database is unreachable - neither may stop the injectable INSERT from being seen.
+_SEQ_EXITING_SHIM = (
+    "class Sequelize {\n"
+    "  authenticate() { return Promise.reject(new Error('ECONNREFUSED')); }\n"
+    "  query() { return Promise.reject(new Error('ECONNREFUSED')); }\n"
+    "}\n"
+    "module.exports = Sequelize;\n"
+)
+_SAVE_APP = (
+    "const Sequelize = require('sequelize');\n"
+    "const db = new Sequelize();\n"
+    "setTimeout(() => process.exit(1), 0);\n"  # e.g. a failed DB connect, as dvws does
+    "async function save(p) {\n"
+    "  try {\n"
+    "    await db.query('CREATE TABLE IF NOT EXISTS t (a text)');\n"
+    "    const q = `INSERT INTO t (a) VALUES ('${p}')`;\n"  # line 7
+    "    await db.query(q);\n"  # line 8
+    "  } catch (e) { return e; }\n"
+    "}\n"
+    "module.exports = { save };\n"
+)
+
+
+@node_required
+def test_js_target_exit_and_setup_query_do_not_hide_the_sink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"sequelize": _SEQ_EXITING_SHIM})
+    poc = (
+        "const app = require('./app.js');\n"
+        "setTimeout(() => app.save(process.env.ONO_PAYLOAD), 50);\n"  # after the exit fired
+    )
+    proven = _prove(
+        tmp_path,
+        {"app.js": _SAVE_APP},
+        cwe="CWE-89",
+        sink_file="app.js",
+        sink_line=8,
+        source_line=4,
+        poc=poc,
+        name="ws_exit",
+    )
+    assert proven.verified is True and proven.rung >= 3
+
+
+_BUILD_THEN_SEND_APP = (
+    "function handler(req, res, bio) {\n"
+    "  const xml = `\n"
+    "    <profile>\n"
+    "      <bio>${bio}</bio>\n"  # line 4: flagged (built here)
+    "    </profile>\n"
+    "  `;\n"
+    "  // a few lines later\n"
+    "  //\n"
+    "  //\n"
+    "  res.setHeader('Content-Type', 'application/xml');\n"
+    "  res.end(xml);\n"  # line 11: sent here, 7 lines below the flag
+    "}\n"
+    "module.exports = { handler };\n"
+)
+
+
+@node_required
+def test_js_response_sent_below_the_flagged_line_is_attributed(tmp_path: Path) -> None:
+    poc = (
+        "const { handler } = require('./app.js');\n"
+        "const { PassThrough } = require('stream');\n"
+        "const http = require('http');\n"
+        "const req = new http.IncomingMessage(new PassThrough());\n"
+        "const res = new http.ServerResponse(req);\n"
+        "res.assignSocket(new PassThrough());\n"
+        "handler(req, res, process.env.ONO_PAYLOAD);\n"
+    )
+    proven = _prove(
+        tmp_path,
+        {"app.js": _BUILD_THEN_SEND_APP},
+        cwe="CWE-91",
+        sink_file="app.js",
+        sink_line=4,
+        source_line=1,
+        poc=poc,
+        name="ws_after",
+    )
+    assert proven.verified is True
