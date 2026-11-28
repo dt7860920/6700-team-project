@@ -732,3 +732,43 @@ def test_js_response_sent_below_the_flagged_line_is_attributed(tmp_path: Path) -
         name="ws_after",
     )
     assert proven.verified is True
+
+
+# bcrypt's real JS wrapper over a missing compiled binding: stubbing the BINDING left
+# `await bcrypt.compare(...)` waiting forever on a callback (dvws-node passphrase.export),
+# so a sink behind a password check was never reached. The PACKAGE must be stubbed instead.
+_CALLBACK_NATIVE = (
+    "const binding = require('./binding.node');\n"  # absent: --ignore-scripts never built it
+    "module.exports = {\n"
+    "  compare: (data, hash) => new Promise((resolve, reject) =>\n"
+    "    binding.compare(data, hash, (err, ok) => (err ? reject(err) : resolve(ok)))),\n"
+    "};\n"
+)
+_BEHIND_PASSWORD_APP = (
+    "const bcrypt = require('bcrypt');\n"
+    "const { execSync } = require('child_process');\n"
+    "async function run(password, host) {\n"
+    "  if (!(await bcrypt.compare(password, '$2b$10$hash'))) return 'denied';\n"
+    "  return execSync('ping -c 1 ' + host).toString();\n"  # line 5
+    "}\n"
+    "module.exports = { run };\n"
+)
+
+
+@node_required
+def test_js_sink_behind_a_native_password_check_is_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"bcrypt": _CALLBACK_NATIVE})
+    poc = "require('./app.js').run('pw', process.env.ONO_PAYLOAD).catch(() => {});\n"
+    proven = _prove(
+        tmp_path,
+        {"app.js": _BEHIND_PASSWORD_APP},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=5,
+        source_line=3,
+        poc=poc,
+        name="ws_bcrypt",
+    )
+    assert proven.verified is True and proven.rung >= 3

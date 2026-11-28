@@ -767,8 +767,12 @@ function installNativeStubs(state, installed) {
       return originalLoad.call(this, request, parent, isMain);
     } catch (err) {
       const message = String((err && err.message) || err);
+      // Only a PACKAGE (bare specifier) is stubbed, never the compiled .node file itself: a
+      // stubbed binding under the package's real JS wrapper leaves callback-style calls
+      // (bcrypt.compare -> binding.compare(..., cb)) waiting forever. The failed .node load
+      // propagates to the package's own require, which is stubbed whole instead.
       const bare = !request.startsWith('.') && !request.startsWith('/');
-      if ((bare || request.endsWith('.node')) && NATIVE_LOAD_ERROR.test(message)) {
+      if (bare && NATIVE_LOAD_ERROR.test(message)) {
         if (!stubs.has(request)) {
           stubs.set(request, inertStub(request));
           installed.push(`stub:${request}`);
