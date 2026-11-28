@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     build_info_pr_lookup: bool = Field(
         default=True,
         description=(
-            "At startup, look up (once, GitHub public API, 3 s timeout) the pull request whose "
+            "At startup, look up (in the background, GitHub public API) the pull request whose "
             "head is the running git branch, for the UI's version badge. False = no lookup."
         ),
     )

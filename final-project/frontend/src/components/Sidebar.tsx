@@ -45,45 +45,30 @@ function GithubMark() {
 // Bottom-left: which code this instance runs - the branch, then "v0.2.0 · #147 · 2590b97".
 function VersionBadge({ info }: { info: InfoResponse | null }) {
   if (!info) return null;
-  const branch = info.git_branch && info.git_branch !== "HEAD" ? info.git_branch : null;
+  const branch = info.git_branch !== "HEAD" ? info.git_branch : null;
+  const pr = info.pr_number ? `#${info.pr_number}` : null;
   return (
-    <div
-      className="border-t border-border px-4 py-2 font-mono text-[11px] leading-relaxed text-faint"
-      title={[
-        `version ${info.version}`,
-        branch && `branch ${branch}`,
-        info.pr_number && `PR #${info.pr_number}`,
-        info.git_commit && `commit ${info.git_commit}`,
-      ]
-        .filter(Boolean)
-        .join(" · ")}
-    >
-      {branch && <div className="truncate text-muted">{branch}</div>}
-      <div className="flex items-center gap-1.5">
-        <span>v{info.version}</span>
-        {info.pr_number && (
+    <div className="border-t border-border px-4 py-2 font-mono text-[11px] leading-relaxed text-faint">
+      {branch && (
+        <div className="truncate text-muted" title={branch}>
+          {branch}
+        </div>
+      )}
+      <div>
+        v{info.version}
+        {pr && (
           <>
-            <span aria-hidden>·</span>
+            {" · "}
             {info.pr_url ? (
-              <a
-                href={info.pr_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-clay hover:underline"
-              >
-                #{info.pr_number}
+              <a href={info.pr_url} target="_blank" rel="noopener noreferrer" className="text-clay hover:underline">
+                {pr}
               </a>
             ) : (
-              <span>#{info.pr_number}</span>
+              pr
             )}
           </>
         )}
-        {info.git_commit && (
-          <>
-            <span aria-hidden>·</span>
-            <span>{info.git_commit.slice(0, 7)}</span>
-          </>
-        )}
+        {info.git_commit && ` · ${info.git_commit.slice(0, 7)}`}
       </div>
     </div>
   );

@@ -91,7 +91,7 @@ def test_lookup_pr_failure_is_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_provider_fills_pr_in_background(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(buildinfo, "lookup_pr", lambda info: 146)
+    monkeypatch.setattr(buildinfo, "lookup_pr", lambda info, timeout_s: 146)
     provider = BuildInfoProvider(BuildInfo(branch="feat/x", commit="abc1234", repo="o/r"))
     provider._fill_pr()
     assert provider.current.pr_number == 146
@@ -102,3 +102,12 @@ def test_info_exposes_build_fields(client: TestClient) -> None:
     body = client.get("/info").json()
     for key in ("git_branch", "git_commit", "pr_number", "pr_url"):
         assert key in body
+
+
+def test_provider_retries_a_failed_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([None, 147])
+    monkeypatch.setattr(buildinfo, "lookup_pr", lambda info, timeout_s: next(answers))
+    monkeypatch.setattr(buildinfo.time, "sleep", lambda s: None)
+    provider = BuildInfoProvider(BuildInfo(branch="feat/x", repo="o/r"))
+    provider._fill_pr()
+    assert provider.current.pr_number == 147

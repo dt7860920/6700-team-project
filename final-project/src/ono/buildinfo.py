@@ -7,8 +7,8 @@ Shown in the UI's corner so a deployed instance says at a glance which branch it
   ``ONO_GIT_COMMIT`` / ``ONO_PR_NUMBER`` override everything.
 * The PR number is looked up ONCE, in a background thread at startup, from GitHub's public
   REST API (``GET /repos/{owner}/{repo}/pulls?head=owner:branch&state=all``) when ``origin``
-  is a github.com repository and the branch is not the default one. Unauthenticated, 3 s
-  timeout, failures ignored: the badge simply shows no number. Off with
+  is a github.com repository and the branch is not the default one. Unauthenticated, up to
+  3 tries of 8 s, failures ignored: the badge simply shows no number. Off with
   ``BUILD_INFO_PR_LOOKUP=false``.
 """
 
@@ -19,7 +19,8 @@ import os
 import re
 import subprocess
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -93,28 +94,22 @@ def lookup_pr(info: BuildInfo, *, timeout_s: float = 3.0) -> int | None:
 
 
 class BuildInfoProvider:
-    """Holds the current :class:`BuildInfo`; :meth:`start` fills in the PR number later."""
+    """Holds the current :class:`BuildInfo`; :meth:`start` fills in the PR number later.
+    (Swapping one frozen object reference is atomic: no lock needed.)"""
 
     def __init__(self, info: BuildInfo | None = None) -> None:
-        self._info = info if info is not None else read_local()
-        self._lock = threading.Lock()
-
-    @property
-    def current(self) -> BuildInfo:
-        with self._lock:
-            return self._info
+        self.current = info if info is not None else read_local()
 
     def start(self) -> None:
         """Look up the PR number in a daemon thread (no-op when already known)."""
-        if self._info.pr_number is not None:
-            return
-        threading.Thread(target=self._fill_pr, name="ono-buildinfo", daemon=True).start()
+        if self.current.pr_number is None:
+            threading.Thread(target=self._fill_pr, name="ono-buildinfo", daemon=True).start()
 
-    def _fill_pr(self) -> None:
-        number = lookup_pr(self._info)
-        if number is None:
-            return
-        with self._lock:
-            i = self._info
-            self._info = BuildInfo(branch=i.branch, commit=i.commit, repo=i.repo, pr_number=number)
-        log.info("buildinfo: running %s (#%d)", i.branch, number)
+    def _fill_pr(self, attempts: int = 3, timeout_s: float = 8.0) -> None:
+        # Off the request path, so it can wait out a slow first call to GitHub.
+        for attempt in range(attempts):
+            if (number := lookup_pr(self.current, timeout_s=timeout_s)) is not None:
+                self.current = replace(self.current, pr_number=number)
+                return
+            if attempt + 1 < attempts:
+                time.sleep(2.0)
