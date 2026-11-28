@@ -176,6 +176,7 @@ class State {
       argument: preview(argument, this.canary),
       stack,
     });
+    if (tainted && located && this.onSink) this.onSink(cwe);
   }
 
   contains(value) {
@@ -953,6 +954,18 @@ function runOracle(config, root) {
     process.once('uncaughtException', onUncaught);
     process.once('unhandledRejection', onUncaught);
     process.once('beforeExit', finalize);
+
+    // A target that opens DB connections retrying forever (dvws-node: mongoose, sequelize)
+    // never lets the process exit by itself, and a jail timeout kills it before the result
+    // line is printed. So: finish shortly after the finding's own sink fires, and in any case
+    // report at the watchdog, set by the host a few seconds before its timeout.
+    const done = () => {
+      if (exitCode == null) exitCode = 0;
+      finalize();
+    };
+    const family = familyOf(String(config.cwe || ''));
+    state.onSink = (cwe) => family.has(cwe) && setTimeout(done, 250);
+    if (config.watchdog_ms > 0) setTimeout(done, config.watchdog_ms).unref();
 
     state.active = true;
     try {

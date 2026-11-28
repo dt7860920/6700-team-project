@@ -80,6 +80,7 @@ def _prove(
     poc: str,
     name: str = "ws",
     env: dict[str, str] | None = None,
+    poc_timeout_s: float = 60.0,
 ) -> Finding:
     ws = tmp_path / name
     ws.mkdir()
@@ -103,7 +104,7 @@ def _prove(
         executor_token=SecretStr("unit-test-token-0123456789"),
         workspace_dir=tmp_path,
         context_lines=6,
-        verifier_poc_timeout_s=60.0,
+        verifier_poc_timeout_s=poc_timeout_s,
         max_verifier_retries=1,
     )
     verifier = GradedVerifier(
@@ -798,3 +799,50 @@ def test_js_target_exit_inside_a_synchronous_poc_call_is_ignored(tmp_path: Path)
         name="ws_sync_exit",
     )
     assert proven.verified is True
+
+
+# dvws-node: a DB connection that retries forever keeps the process alive, so the oracle
+# never exited on its own and the jail timeout killed it before it printed a result.
+_LINGERING_APP = (
+    "const { execSync } = require('child_process');\n"
+    "setInterval(() => {}, 1000);\n"  # e.g. a mongoose reconnect loop
+    "function ping(host) {\n"
+    "  return execSync('ping -c 1 ' + host).toString();\n"  # line 4
+    "}\n"
+    "function safe(host) { return host.length; }\n"
+    "module.exports = { ping, safe };\n"
+)
+
+
+@node_required
+def test_js_lingering_process_is_reported_once_the_sink_fires(tmp_path: Path) -> None:
+    proven = _prove(
+        tmp_path,
+        {"app.js": _LINGERING_APP},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=4,
+        source_line=3,
+        poc="try { require('./app.js').ping(process.env.ONO_PAYLOAD); } catch (e) {}\n",
+        name="ws_linger",
+        poc_timeout_s=8.0,
+    )
+    assert proven.verified is True
+
+
+@node_required
+def test_js_lingering_process_without_a_hit_reports_at_the_watchdog(tmp_path: Path) -> None:
+    proven = _prove(
+        tmp_path,
+        {"app.js": _LINGERING_APP},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=4,
+        source_line=3,
+        poc="require('./app.js').safe(process.env.ONO_PAYLOAD);\n",
+        name="ws_linger_safe",
+        poc_timeout_s=8.0,
+    )
+    assert proven.verified is False
+    detail = proven.verification.checks[-1].detail if proven.verification else ""
+    assert "time limit" not in detail  # the oracle reported instead of being killed

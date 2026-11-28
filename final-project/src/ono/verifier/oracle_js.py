@@ -55,7 +55,7 @@ def stage_command_js(poc_code: str) -> str:
     )
 
 
-def oracle_command_js(finding: Finding, canary: str) -> str:
+def oracle_command_js(finding: Finding, canary: str, *, timeout_s: float = 0.0) -> str:
     config = {
         "cwe": finding.cwe,
         "sink_file": finding.file,
@@ -68,6 +68,9 @@ def oracle_command_js(finding: Finding, canary: str) -> str:
         # Node's module resolution paths itself - a no-deps jail (the directory absent) is
         # unaffected. Mirrors the Python oracle's "sys_path": [SANDBOX_DEPS].
         "node_path": [NODE_MODULES_DIR],
+        # The oracle reports on its own this long after start, before the jail's timeout
+        # kills a process that a lingering DB connection keeps alive (0 = no watchdog).
+        "watchdog_ms": int(max(timeout_s - 5.0, 1.0) * 1000) if timeout_s else 0,
     }
     return f"node {ORACLE_FILE} {shlex.quote(json.dumps(config))}"
 
@@ -91,7 +94,9 @@ class JsSinkOracle:
     def run_staged(self, finding: Finding, canary: str) -> OracleResult:
         """Run the oracle against whatever PoC is currently staged on disk."""
         self.runs += 1
-        run = self.sandbox.run(oracle_command_js(finding, canary), timeout_s=self.timeout_s)
+        run = self.sandbox.run(
+            oracle_command_js(finding, canary, timeout_s=self.timeout_s), timeout_s=self.timeout_s
+        )
         result = _parse(run)
         _log(finding, result, run)
         return result
@@ -102,7 +107,9 @@ class JsSinkOracle:
         if error:
             return OracleResult(ok=False, error=error)
         self.runs += 1
-        run = self.sandbox.run(oracle_command_js(finding, canary), timeout_s=self.timeout_s)
+        run = self.sandbox.run(
+            oracle_command_js(finding, canary, timeout_s=self.timeout_s), timeout_s=self.timeout_s
+        )
         result = _parse(run)
         _log(finding, result, run)
         return result
