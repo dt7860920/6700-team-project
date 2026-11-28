@@ -849,3 +849,52 @@ def test_reconcile_cwe(cwe: str, title: str, expected: str) -> None:
     from ono.agents.analyst import reconcile_cwe
 
     assert reconcile_cwe(cwe, title) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "contradicts"),
+    [
+        # verbatim dvws-node dismissals that described the flaw
+        (
+            "No sanitization or validation of 'req.params.redirect' before it is used in the redirect.",  # noqa: E501
+            True,
+        ),
+        (
+            "The 'filename' parameter is being used directly in the path resolution and file download operation without any sanitization",  # noqa: E501
+            True,
+        ),
+        (
+            "The flagged line directly inserts user input into XML without any sanitization or encoding, making it vulnerable to XML",  # noqa: E501
+            True,
+        ),
+        # genuine dismissals
+        ("The input is constant and validated.", False),
+        (
+            "The 'node-version' input is not influenced by user input; it is hardcoded to '22.x'.",
+            False,
+        ),
+        ("The query is parameterized with bound replacements.", False),
+        (
+            "The 'receiver' iframe is not present in the HTML files, making the postMessage call unreachable.",  # noqa: E501
+            False,
+        ),
+    ],
+)
+def test_dismissal_contradicts_itself(reason: str, contradicts: bool) -> None:
+    from ono.agents.analyst import dismissal_contradicts_itself
+
+    assert dismissal_contradicts_itself(reason) is contradicts
+
+
+def test_self_contradicting_dismissal_is_challenged_once(sandbox: LocalSandbox) -> None:
+    """A dismissal that describes the flaw gets one extra step to confirm - even on the LAST
+    step - and a repeated dismissal is then accepted (never an infinite loop)."""
+    bad = "user input is concatenated into the SQL query without any sanitization"
+    model = ScriptedModel([action("dismiss", reason=bad), action("confirm", **confirm_args())])
+    out = _run(model, sandbox, max_steps=1)
+    assert out.verdict == "confirm" and model.n_calls == 2
+    assert any("describes an exploitable flaw" in m["content"] for m in model.calls[1]["messages"])
+
+    model = ScriptedModel([action("dismiss", reason=bad), action("dismiss", reason=bad)])
+    out = _run(model, sandbox, max_steps=1)
+    assert out.verdict == "dismiss" and model.n_calls == 2

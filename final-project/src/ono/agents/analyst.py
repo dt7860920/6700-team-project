@@ -92,11 +92,15 @@ def run_analyst(
         trajectory.finish(verdict)
         return AnalystOutcome(verdict, reason, finding, trajectory, toolbox.ledger)
 
-    for step in range(1, definition.max_steps + 1):
+    challenged = False  # one self-contradiction challenge per candidate (see below)
+    max_steps = definition.max_steps
+    step = 0
+    while step < max_steps:
+        step += 1
         if time.monotonic() > deadline:
             trajectory.record("note", "candidate time budget exhausted", ok=False)
             return done("timeout", "per-candidate time budget exhausted before a verdict")
-        last = step == definition.max_steps
+        last = step == max_steps
         if last:
             messages.append(
                 {
@@ -132,6 +136,17 @@ def run_analyst(
                 reason = (
                     str(terminal.args.get("reason") or "").strip() or "dismissed without a reason"
                 )
+                if not challenged and dismissal_contradicts_itself(reason):
+                    # dvws-node: "No sanitization or validation of 'req.params.redirect' before
+                    # it is used in the redirect." came back as a DISMISSAL. Ask once, with
+                    # one extra step, instead of silently dropping a flaw the model described.
+                    challenged = True
+                    max_steps += 1
+                    trajectory.record("note", f"dismissal challenged: {reason[:200]}", ok=False)
+                    _feedback(
+                        messages, reply, terminal, _CONTRADICTION_PROMPT.format(reason=reason)
+                    )
+                    continue
                 trajectory.record(
                     "verdict", f"dismiss: {reason}", tool="dismiss", args=terminal.args
                 )
@@ -181,7 +196,7 @@ def run_analyst(
                 f"NOTE: only the first {MAX_CALLS_PER_TURN} tool calls of a turn are executed.",
             )
 
-    return done("exhausted", "step budget exhausted without a verdict")  # pragma: no cover
+    return done("exhausted", "step budget exhausted without a verdict")
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +350,34 @@ def finding_from_verdict(
         ),
         "",
     )
+
+
+# A dismissal whose OWN reason asserts the flaw (unsanitized input reaching the sink) is a
+# self-contradiction, not a verdict; one in five dvws-node dismissals read like this.
+_AFFIRMS_FLAW = re.compile(
+    r"\b(?:without|no|lacks?|lacking|missing)\s+(?:any\s+|proper\s+)?"
+    r"(?:saniti[sz]ation|validation|escaping|encoding|sanitizing|filtering)"
+    r"|\bvulnerable to\b|\ballow(?:s|ing)\s+(?:an?\s+)?(?:attacker|arbitrary|for)"
+    r"|\bdirectly\s+(?:used|passed|inserted|incorporated|concatenated|included)",
+    re.IGNORECASE,
+)
+_DENIES_FLAW = re.compile(
+    r"\bnot\s+(?:vulnerable|exploitable|reachable|attacker|user)[- ]?|\bunreachable\b"
+    r"|\b(?:is|are)\s+(?:validated|sanitized|escaped|parameteri[sz]ed|constant|hard-?coded)\b"
+    r"|\bfalse positive\b|\bconstant\b|\bhard-?coded\b",
+    re.IGNORECASE,
+)
+_CONTRADICTION_PROMPT = (
+    'Your dismiss reason describes an exploitable flaw: "{reason}". A dismissal must name '
+    "the defense that makes the code safe (validation, escaping, parameterization, a constant "
+    "or unreachable input). If attacker input reaches the sink unsanitized, call confirm(...) "
+    "with the trace; otherwise call dismiss(...) again naming the specific defense."
+)
+
+
+def dismissal_contradicts_itself(reason: str) -> bool:
+    """True when a dismissal reason affirms the flaw and names no defense."""
+    return bool(_AFFIRMS_FLAW.search(reason)) and not _DENIES_FLAW.search(reason)
 
 
 # The SAST rule's CWE hint often survives into the verdict even when the analyst's own title
