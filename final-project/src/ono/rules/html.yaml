@@ -62,18 +62,6 @@ rules:
       category: security
     pattern-regex: '(?i)(\bng-bind-html\s*=|\bv-html\s*=|dangerouslySetInnerHTML|<%-|\{\{\{|\|\s*safe\b)'
 
-  - id: ono.html.angularjs-client-side-template
-    languages: [generic]
-    paths:
-      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
-    severity: WARNING
-    message: >-
-      AngularJS (1.x) compiles {{ }} expressions inside ng-app; server-rendered user input in
-      that scope is client-side template injection.
-    metadata:
-      cwe: "CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"
-      category: security
-    pattern-regex: '(?i)\bng-app\b'
 
   - id: ono.html.javascript-url
     languages: [generic]

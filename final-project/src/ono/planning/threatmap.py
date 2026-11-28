@@ -39,7 +39,7 @@ from ono.planning.php_frontend import EXTENSIONS as PHP_EXTENSIONS
 from ono.planning.php_frontend import parse_php
 from ono.planning.python_frontend import parse_python
 from ono.planning.taint import Evidence, FunctionTaint, Hop, SinkHit, analyze_module
-from ono.sast import Candidate, rank
+from ono.sast import Candidate, cap_queue, rank
 
 log = logging.getLogger(__name__)
 
@@ -466,7 +466,7 @@ def threat_map(
     ordered = [c for _tier, c in queue]
     if len(ordered) > max_candidates:
         result.cut = len(ordered) - max_candidates
-        ordered = ordered[:max_candidates]
+        ordered = cap_queue(ordered, max_candidates)
     result.queue = ordered
     result.elapsed_ms = (time.perf_counter() - started) * 1000
     log.info("planning: %s (%.0f ms)", result.summary(), result.elapsed_ms)

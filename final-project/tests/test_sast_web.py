@@ -149,7 +149,6 @@ def test_regex_fallback_scans_dockerfile_html_and_css(web_repo: Path) -> None:
         ("Dockerfile", 3, "CWE-829"),  # ADD https://...
         ("Dockerfile", 4, "CWE-494"),  # curl ... | sh
         ("Dockerfile", 5, "CWE-250"),  # USER root
-        ("public/index.html", 1, "CWE-1336"),  # ng-app
         ("public/index.html", 2, "CWE-829"),  # script over http
         ("public/index.html", 3, "CWE-353"),  # no integrity
         ("public/index.html", 6, "CWE-319"),  # form over http
@@ -201,7 +200,6 @@ def test_bundled_rules_run_under_real_semgrep(web_repo: Path) -> None:
     assert dropped == []
     got = {(c.file, c.line, c.rule.rsplit(".", 1)[-1]) for c in candidates}
     assert got == {
-        ("public/index.html", 1, "angularjs-client-side-template"),
         ("public/index.html", 2, "script-src-plain-http"),
         ("public/index.html", 2, "external-script-missing-integrity"),
         ("public/index.html", 3, "external-script-missing-integrity"),
@@ -213,3 +211,44 @@ def test_bundled_rules_run_under_real_semgrep(web_repo: Path) -> None:
         ("public/s.css", 2, "url-plain-http"),
         ("public/s.css", 3, "script-in-style"),
     }
+
+
+# -- The candidate cap keeps room for config / markup hits -------------------------------
+
+
+def _cands(files: list[str]) -> list[sast.Candidate]:
+    return [sast.Candidate(file=f, line=1, cwe_hint="CWE-79", rule="r") for f in files]
+
+
+def test_cap_queue_reserves_a_quarter_for_config_and_markup() -> None:
+    code = [f"src/a{i}.js" for i in range(30)]
+    queue = _cands([*code, "Dockerfile", "public/a.html", "public/s.css"])
+    kept = [c.file for c in sast.cap_queue(queue, 8)]
+    # 8 // 4 = 2 slots held back; the rest go to the best-ranked code sinks, order kept
+    assert kept == [*code[:6], "Dockerfile", "public/a.html"]
+
+
+def test_cap_queue_is_a_plain_slice_when_nothing_is_cut() -> None:
+    queue = _cands(["a.js", "Dockerfile"])
+    assert sast.cap_queue(queue, 5) == queue
+
+
+def test_cap_queue_does_not_reserve_unused_slots() -> None:
+    queue = _cands([f"a{i}.py" for i in range(10)])
+    assert [c.file for c in sast.cap_queue(queue, 4)] == ["a0.py", "a1.py", "a2.py", "a3.py"]
+
+
+def test_threat_map_cut_keeps_markup_candidates(tmp_path: Path) -> None:
+    from ono.planning import threat_map
+
+    (tmp_path / "public").mkdir()
+    (tmp_path / "public" / "index.html").write_text(HTML)
+    sinks = "\n".join(f"exec(req.query.c{i});" for i in range(12))
+    (tmp_path / "app.js").write_text(sinks + "\n")
+    queue = [
+        sast.Candidate(file="app.js", line=i + 1, cwe_hint="CWE-78", rule="js") for i in range(12)
+    ]
+    queue.append(sast.Candidate(file="public/index.html", line=9, cwe_hint="CWE-79", rule="html"))
+    result = threat_map(tmp_path, queue, max_candidates=8, deadline_s=30)
+    assert len(result.queue) == 8
+    assert "public/index.html" in {c.file for c in result.queue}

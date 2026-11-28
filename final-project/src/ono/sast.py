@@ -45,7 +45,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -277,12 +277,6 @@ HTML_PATTERN_RULES: tuple[PatternRule, ...] = (
         "medium",
     ),
     (
-        "CWE-1336",
-        re.compile(r"\bng-app\b", re.IGNORECASE),
-        "html-angularjs-client-side-template",
-        "medium",
-    ),
-    (
         "CWE-353",
         re.compile(
             r"<script\b(?![^>]*\bintegrity\s*=)[^>]*\bsrc\s*=\s*[\"']?(https?:)?//", re.IGNORECASE
@@ -369,6 +363,32 @@ def is_dockerfile(name: str) -> bool:
         or lowered.endswith((".dockerfile", ".containerfile"))
         or lowered == "containerfile"
     )
+
+
+def is_config_or_markup(file: str) -> bool:
+    """A Dockerfile, HTML or CSS file (relative path): no data flow to trace or rank."""
+    name = file.rsplit("/", 1)[-1]
+    suffix = Path(name).suffix.lower()
+    return is_dockerfile(name) or suffix in _HTML_EXTENSIONS or suffix in _CSS_EXTENSIONS
+
+
+# Share of the candidate cap held back for Dockerfile / HTML / CSS hits. They have no
+# source->sink flow, so every ranking (Semgrep severity, threat-map reach tier) puts them
+# behind the code sinks; without a reserve a code-heavy queue cuts all of them.
+NON_CODE_RESERVE_DIVISOR = 4
+
+
+def cap_queue(candidates: Sequence[Candidate], max_candidates: int) -> list[Candidate]:
+    """``candidates[:max_candidates]``, except up to a quarter of the slots go to config and
+    markup hits that would otherwise be cut. Order is preserved."""
+    if len(candidates) <= max_candidates:
+        return list(candidates)
+    reserve = max_candidates // NON_CODE_RESERVE_DIVISOR
+    held = [i for i, c in enumerate(candidates) if is_config_or_markup(c.file)][:reserve]
+    held_set = set(held)
+    rest = [i for i in range(len(candidates)) if i not in held_set]
+    keep = held_set | set(rest[: max_candidates - len(held)])
+    return [c for i, c in enumerate(candidates) if i in keep]
 
 
 def pattern_rules_for(file: str) -> tuple[PatternRule, ...]:
@@ -515,8 +535,9 @@ def regex_scan_report(root: Path, *, budget_s: float = _REGEX_SCAN_TIMEOUT_S) ->
                 report.files_scanned,
             )
             break
-        if path.suffix in _UNCOVERED_EXTENSIONS:
-            report.uncovered_languages.add(_UNCOVERED_EXTENSIONS[path.suffix])
+        suffix = path.suffix.lower()
+        if suffix in _UNCOVERED_EXTENSIONS:
+            report.uncovered_languages.add(_UNCOVERED_EXTENSIONS[suffix])
             continue
         code = read_source_file(path)
         if code is None:
@@ -904,7 +925,7 @@ def shortlist(
     unique = dedupe(candidates)
     if len(unique) > max_candidates:
         log.info("sast: trimming %d candidate(s) to max_candidates=%d", len(unique), max_candidates)
-        unique = unique[:max_candidates]
+        unique = cap_queue(unique, max_candidates)
     return Shortlist(
         candidates=unique, engine=engine, note=note, dropped=dropped, degraded=degraded
     )
