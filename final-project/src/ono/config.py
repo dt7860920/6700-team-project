@@ -61,6 +61,13 @@ class Settings(BaseSettings):
 
     app_name: str = Field(default="Operation: Negative One", description="Human-readable app name.")
     environment: Environment = Field(default="local", description="Deployment environment.")
+    build_info_pr_lookup: bool = Field(
+        default=True,
+        description=(
+            "At startup, look up (once, GitHub public API, 3 s timeout) the pull request whose "
+            "head is the running git branch, for the UI's version badge. False = no lookup."
+        ),
+    )
     log_level: str = Field(default="INFO", description="Python logging level name.")
 
     host: str = Field(default="0.0.0.0", description="Bind address for uvicorn.")

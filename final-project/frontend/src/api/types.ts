@@ -31,6 +31,11 @@ export interface InfoResponse {
   targets_registered: number;
   // Present once the auth backend is deployed; absent (falsy) means auth is off.
   auth_required?: boolean;
+  // Which code is running (absent on older servers; null when unknown).
+  git_branch?: string | null;
+  git_commit?: string | null;
+  pr_number?: number | null;
+  pr_url?: string | null;
 }
 
 export interface Me {

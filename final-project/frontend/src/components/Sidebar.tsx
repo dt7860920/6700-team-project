@@ -1,4 +1,4 @@
-import type { Me, ScanStatus } from "../api/types";
+import type { InfoResponse, Me, ScanStatus } from "../api/types";
 import { Logo } from "./Logo";
 
 export interface ScanSummary {
@@ -42,12 +42,60 @@ function GithubMark() {
   );
 }
 
+// Bottom-left: which code this instance runs - the branch, then "v0.2.0 · #147 · 2590b97".
+function VersionBadge({ info }: { info: InfoResponse | null }) {
+  if (!info) return null;
+  const branch = info.git_branch && info.git_branch !== "HEAD" ? info.git_branch : null;
+  return (
+    <div
+      className="border-t border-border px-4 py-2 font-mono text-[11px] leading-relaxed text-faint"
+      title={[
+        `version ${info.version}`,
+        branch && `branch ${branch}`,
+        info.pr_number && `PR #${info.pr_number}`,
+        info.git_commit && `commit ${info.git_commit}`,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    >
+      {branch && <div className="truncate text-muted">{branch}</div>}
+      <div className="flex items-center gap-1.5">
+        <span>v{info.version}</span>
+        {info.pr_number && (
+          <>
+            <span aria-hidden>·</span>
+            {info.pr_url ? (
+              <a
+                href={info.pr_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-clay hover:underline"
+              >
+                #{info.pr_number}
+              </a>
+            ) : (
+              <span>#{info.pr_number}</span>
+            )}
+          </>
+        )}
+        {info.git_commit && (
+          <>
+            <span aria-hidden>·</span>
+            <span>{info.git_commit.slice(0, 7)}</span>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   history: ScanSummary[];
   activeScanId: string | null;
   onNew: () => void;
   onSelect: (scanId: string) => void;
   authRequired: boolean;
+  info: InfoResponse | null;
   me: Me | null;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -59,6 +107,7 @@ export function Sidebar({
   onNew,
   onSelect,
   authRequired,
+  info,
   me,
   onSignIn,
   onSignOut,
@@ -141,6 +190,8 @@ export function Sidebar({
           )}
         </div>
       )}
+
+      <VersionBadge info={info} />
     </aside>
   );
 }

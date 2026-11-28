@@ -15,8 +15,10 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-# Gradio's version-check thread must never run in CI (no outbound calls, no log noise).
+# Gradio's version-check thread and the build-info PR lookup (ono.buildinfo) must never
+# run in CI: no outbound calls, no log noise.
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
+os.environ.setdefault("BUILD_INFO_PR_LOOKUP", "false")
 
 import pytest
 import uvicorn
@@ -37,7 +39,9 @@ collect_ignore_glob = ["fixtures/*"]
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(_env_file=None, environment="local", model_backend="mock")
+    return Settings(
+        _env_file=None, environment="local", model_backend="mock", build_info_pr_lookup=False
+    )
 
 
 @pytest.fixture
