@@ -118,7 +118,11 @@ _SEMGREP_ENV_PASSTHROUGH = frozenset(
 )
 _SEMGREP_ENV_PREFIXES = ("SEMGREP_",)
 
-# Semgrep registry language packs appended per target language (unknown languages are skipped).
+# Rules that ship with Ono, for file types the Semgrep registry has no pack for.
+BUNDLED_RULES_DIR = Path(__file__).with_name("rules")
+
+# Semgrep --config values appended per target language (unknown languages are skipped):
+# registry packs (``p/...``) or, where the registry has none, a bundled rules file.
 LANGUAGE_PACKS: dict[str, str] = {
     "python": "p/python",
     "javascript": "p/javascript",
@@ -132,6 +136,11 @@ LANGUAGE_PACKS: dict[str, str] = {
     # C++ has no dedicated Semgrep registry pack (p/cpp is 404); .cpp/.cc/.hpp files are still
     # scanned by the language-agnostic base ruleset (config.sast_base_ruleset), and C++ is
     # recognised at ingest + reported by the regex fallback (see _UNCOVERED_EXTENSIONS).
+    "dockerfile": "p/dockerfile",
+    # The registry has no HTML or CSS pack (p/html and p/css are 404) and Semgrep has no CSS
+    # parser: bundled generic-mode rules cover them, offline (src/ono/rules/*.yaml).
+    "html": str(BUNDLED_RULES_DIR / "html.yaml"),
+    "css": str(BUNDLED_RULES_DIR / "css.yaml"),
 }
 
 _CWE_NUMBER = re.compile(r"CWE[-_ ]?(\d+)", re.IGNORECASE)
@@ -209,8 +218,121 @@ PATTERN_RULES: tuple[tuple[str, re.Pattern[str], str, Severity], ...] = (
     ),
 )
 
+PatternRule = tuple[str, re.Pattern[str], str, Severity]
+
+# Fallback patterns for the non-code file types (Dockerfile / HTML / CSS). They mirror the
+# bundled Semgrep rules and p/dockerfile's headline checks, so a scan without Semgrep still
+# shortlists these files instead of silently skipping them.
+DOCKERFILE_PATTERN_RULES: tuple[PatternRule, ...] = (
+    (
+        "CWE-250",
+        re.compile(r"^\s*USER\s+(root|0)(\s|:|$)", re.IGNORECASE),
+        "dockerfile-user-root",
+        "medium",
+    ),
+    (
+        "CWE-494",
+        re.compile(r"^\s*RUN\b.*\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da)?sh\b", re.IGNORECASE),
+        "dockerfile-pipe-download-to-shell",
+        "high",
+    ),
+    (
+        "CWE-829",
+        re.compile(r"^\s*ADD\s+(--\S+\s+)*https?://", re.IGNORECASE),
+        "dockerfile-add-remote-url",
+        "medium",
+    ),
+    (
+        "CWE-798",
+        re.compile(
+            r"^\s*(ENV|ARG)\s+\w*(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)\w*"
+            r"(\s*=\s*|\s+)[\"']?[^\s\"'$]",
+            re.IGNORECASE,
+        ),
+        "dockerfile-hardcoded-secret",
+        "high",
+    ),
+)
+HTML_PATTERN_RULES: tuple[PatternRule, ...] = (
+    (
+        "CWE-829",
+        re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']?http://", re.IGNORECASE),
+        "html-script-src-plain-http",
+        "high",
+    ),
+    (
+        "CWE-319",
+        re.compile(r"<form\b[^>]*\baction\s*=\s*[\"']?http://", re.IGNORECASE),
+        "html-form-action-plain-http",
+        "high",
+    ),
+    (
+        "CWE-79",
+        re.compile(
+            r"(\bng-bind-html\s*=|\bv-html\s*=|dangerouslySetInnerHTML|<%-|\{\{\{|\|\s*safe\b"
+            r"|\b(href|src|action|formaction)\s*=\s*[\"']?\s*javascript:)",
+            re.IGNORECASE,
+        ),
+        "html-raw-html-or-javascript-url",
+        "medium",
+    ),
+    (
+        "CWE-1336",
+        re.compile(r"\bng-app\b", re.IGNORECASE),
+        "html-angularjs-client-side-template",
+        "medium",
+    ),
+    (
+        "CWE-353",
+        re.compile(
+            r"<script\b(?![^>]*\bintegrity\s*=)[^>]*\bsrc\s*=\s*[\"']?(https?:)?//", re.IGNORECASE
+        ),
+        "html-external-script-missing-integrity",
+        "medium",
+    ),
+    (
+        "CWE-1022",
+        re.compile(
+            r"<a\b(?![^>]*\brel\s*=\s*[\"'][^\"']*\bno(opener|referrer)\b)[^>]*"
+            r"\btarget\s*=\s*[\"']?_blank",
+            re.IGNORECASE,
+        ),
+        "html-target-blank-without-noopener",
+        "low",
+    ),
+)
+CSS_PATTERN_RULES: tuple[PatternRule, ...] = (
+    (
+        "CWE-79",
+        re.compile(
+            r"(\bexpression\s*\(|url\(\s*[\"']?\s*javascript:|-moz-binding\s*:|\bbehavior\s*:)",
+            re.IGNORECASE,
+        ),
+        "css-script-in-style",
+        "high",
+    ),
+    (
+        "CWE-829",
+        re.compile(r"@import\s+(url\(\s*)?[\"']?\s*http://", re.IGNORECASE),
+        "css-import-plain-http",
+        "medium",
+    ),
+    (
+        "CWE-319",
+        re.compile(r"\burl\(\s*[\"']?\s*http://", re.IGNORECASE),
+        "css-url-plain-http",
+        "low",
+    ),
+)
+
+_HTML_EXTENSIONS = frozenset(
+    {".html", ".htm", ".xhtml", ".ejs", ".hbs", ".njk", ".jinja", ".jinja2"}
+)
+_CSS_EXTENSIONS = frozenset({".css", ".scss", ".sass", ".less"})
+
 _REGEX_EXTENSIONS = frozenset({".py"})
-_REGEX_LANGUAGES = frozenset({"python"})  # what the fallback can honestly claim to cover
+# What the fallback can honestly claim to cover (Python + the non-code file types).
+_REGEX_LANGUAGES = frozenset({"python", "dockerfile", "html", "css"})
 # Source files of the other LANGUAGE_PACKS languages (issue #101): seen on disk during a
 # fallback walk they mean part of the target went unanalyzed, which the shortlist reports.
 _UNCOVERED_EXTENSIONS: dict[str, str] = {
@@ -233,7 +355,37 @@ _UNCOVERED_EXTENSIONS: dict[str, str] = {
     ".hh": "c++",
     ".cs": "c#",
 }
-_WALK_EXTENSIONS = _REGEX_EXTENSIONS | frozenset(_UNCOVERED_EXTENSIONS)
+_WALK_EXTENSIONS = (
+    _REGEX_EXTENSIONS | _HTML_EXTENSIONS | _CSS_EXTENSIONS | frozenset(_UNCOVERED_EXTENSIONS)
+)
+
+
+def is_dockerfile(name: str) -> bool:
+    """``Dockerfile``, ``Dockerfile.prod``, ``prod.Dockerfile``, ``api.dockerfile`` (any case)."""
+    lowered = name.lower()
+    return (
+        lowered == "dockerfile"
+        or lowered.startswith("dockerfile.")
+        or lowered.endswith((".dockerfile", ".containerfile"))
+        or lowered == "containerfile"
+    )
+
+
+def pattern_rules_for(file: str) -> tuple[PatternRule, ...]:
+    """The fallback's pattern table for ``file`` (relative path); empty when none applies."""
+    name = file.rsplit("/", 1)[-1]
+    if is_dockerfile(name):
+        return DOCKERFILE_PATTERN_RULES
+    suffix = Path(name).suffix.lower()
+    if suffix in _HTML_EXTENSIONS:
+        return HTML_PATTERN_RULES
+    if suffix in _CSS_EXTENSIONS:
+        return CSS_PATTERN_RULES
+    if suffix in _REGEX_EXTENSIONS:
+        return PATTERN_RULES
+    return ()
+
+
 _SKIP_DIRS = frozenset(
     {".git", "node_modules", ".venv", "venv", "__pycache__", "site-packages", ".tox", "dist"}
 )
@@ -246,8 +398,10 @@ _MAX_LINE_CHARS = 4_000
 _REGEX_SCAN_TIMEOUT_S = 60.0
 
 
-def scan_text(code: str, file: str) -> list[Candidate]:
-    """Apply :data:`PATTERN_RULES` line by line (at most one candidate per line).
+def scan_text(
+    code: str, file: str, rules: tuple[PatternRule, ...] = PATTERN_RULES
+) -> list[Candidate]:
+    """Apply ``rules`` (default :data:`PATTERN_RULES`) line by line, one candidate per line.
 
     Lines over :data:`_MAX_LINE_CHARS` are skipped: they are minified or generated code, and
     matching them would be quadratic in the line length.
@@ -256,7 +410,7 @@ def scan_text(code: str, file: str) -> list[Candidate]:
     for lineno, line in enumerate(code.splitlines(), start=1):
         if len(line) > _MAX_LINE_CHARS:
             continue
-        for cwe, pattern, rule, sev in PATTERN_RULES:
+        for cwe, pattern, rule, sev in rules:
             if pattern.search(line):
                 candidates.append(
                     Candidate(
@@ -272,8 +426,12 @@ def scan_text(code: str, file: str) -> list[Candidate]:
     return candidates
 
 
-def iter_source_files(root: Path, extensions: frozenset[str] = _REGEX_EXTENSIONS) -> Iterator[Path]:
+def iter_source_files(
+    root: Path, extensions: frozenset[str] = _REGEX_EXTENSIONS, *, dockerfiles: bool = False
+) -> Iterator[Path]:
     """Yield regular source files under ``root`` (sorted walk, skipping vendored/VCS directories).
+
+    ``dockerfiles`` also yields Dockerfiles, which are matched by name, not suffix.
 
     Symlinks - to files or to directories - are neither followed nor yielded: the workspace
     is an untrusted clone and a planted link can point anywhere on the host (issue #100).
@@ -282,7 +440,8 @@ def iter_source_files(root: Path, extensions: frozenset[str] = _REGEX_EXTENSIONS
         dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS)
         for name in sorted(filenames):
             path = Path(dirpath, name)
-            if path.suffix in extensions and not path.is_symlink() and path.is_file():
+            wanted = path.suffix.lower() in extensions or (dockerfiles and is_dockerfile(name))
+            if wanted and not path.is_symlink() and path.is_file():
                 yield path
 
 
@@ -339,14 +498,15 @@ class RegexScanReport:
 def regex_scan_report(root: Path, *, budget_s: float = _REGEX_SCAN_TIMEOUT_S) -> RegexScanReport:
     """The fallback engine: walk the workspace and apply the built-in patterns, bounded.
 
-    Only regular ``.py`` files of at most :data:`_MAX_FILE_BYTES` are read (see
-    :func:`read_source_file`), over-long lines are skipped (see :func:`scan_text`) and the
-    whole walk stops once ``budget_s`` seconds have elapsed; the report says what was left
-    out so the caller can mark the shortlist as incomplete rather than clean.
+    Only regular Python, Dockerfile, HTML and CSS files of at most :data:`_MAX_FILE_BYTES`
+    are read (see :func:`read_source_file`), over-long lines are skipped (see
+    :func:`scan_text`) and the whole walk stops once ``budget_s`` seconds have elapsed; the
+    report says what was left out so the caller can mark the shortlist as incomplete rather
+    than clean.
     """
     report = RegexScanReport()
     deadline = time.monotonic() + budget_s
-    for path in iter_source_files(root, _WALK_EXTENSIONS):
+    for path in iter_source_files(root, _WALK_EXTENSIONS, dockerfiles=True):
         if time.monotonic() > deadline:
             report.timed_out = True
             log.warning(
@@ -365,7 +525,8 @@ def regex_scan_report(root: Path, *, budget_s: float = _REGEX_SCAN_TIMEOUT_S) ->
             )
             continue
         report.files_scanned += 1
-        report.candidates.extend(scan_text(code, path.relative_to(root).as_posix()))
+        rel = path.relative_to(root).as_posix()
+        report.candidates.extend(scan_text(code, rel, pattern_rules_for(rel)))
     return report
 
 
@@ -754,11 +915,12 @@ def fallback_degradation(
 ) -> str:
     """Why a regex-fallback shortlist is incomplete, or ``""`` when it is not (issue #101).
 
-    The fallback knows Python only. When the target declares another language Semgrep
-    would have covered, or source files of such a language are on disk, or the walk hit its
-    time budget, an empty or short queue is *not* a clean result - this spells out what was
-    left unanalyzed, for the stage summary / UI ("static analysis degraded, results
-    incomplete"). Languages neither engine covers are not reported: nothing was lost.
+    The fallback knows Python, Dockerfile, HTML and CSS only. When the target declares
+    another language Semgrep would have covered, or source files of such a language are on
+    disk, or the walk hit its time budget, an empty or short queue is *not* a clean result -
+    this spells out what was left unanalyzed, for the stage summary / UI ("static analysis
+    degraded, results incomplete"). Languages neither engine covers are not reported:
+    nothing was lost.
     """
     declared = {
         lang
@@ -769,7 +931,8 @@ def fallback_degradation(
     parts: list[str] = []
     if uncovered:
         parts.append(
-            f"the regex fallback covers Python only; {', '.join(uncovered)} source was not analyzed"
+            "the regex fallback covers Python, Dockerfile, HTML and CSS only; "
+            f"{', '.join(uncovered)} source was not analyzed"
         )
     if report.timed_out:
         parts.append(

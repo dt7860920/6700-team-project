@@ -68,7 +68,7 @@ Write a SHORT investigation plan. Be concrete: name files, symbols and grep patt
 exist in the code you were shown. Respond ONLY with one JSON object, no prose, no fences:
 {
   "hypothesis": "one sentence: what the vulnerability would be, if real",
-  "source": "where attacker-controlled input would enter (or 'unknown')",
+  "source": "where attacker input enters ('unknown' if none; Dockerfile/HTML/CSS: the file)",
   "sink": "the dangerous operation at the flagged line",
   "greps": ["up to 4 regex patterns to find callers, definitions or sanitizers"],
   "reads": ["up to 4 paths (optionally path:start-end) worth reading"],
@@ -113,6 +113,11 @@ Rules:
   attacker-controlled source to the sink.
 - Dismiss when the input is constant, validated, escaped, parameterized, unreachable, or
   the flag is a false positive. Do not pad: a dismissal is a good outcome.
+- Configuration and markup files (Dockerfile, HTML, CSS) have no request input to trace:
+  judge the flagged directive or markup itself. Confirm when it is insecure as written (the
+  container runs as root, a script or form uses plain http, raw HTML is bound, a secret is
+  baked into the image); dismiss when the file mitigates it (e.g. a later USER line, an
+  integrity= hash). The trace may then be a single hop: the flagged line.
 - Never call a tool you were not given. Never run code. Never ask the user questions.
 - Keep every reply short: one tool call, or one final verdict.
 """

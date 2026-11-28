@@ -1,0 +1,40 @@
+# Bundled Semgrep rules for stylesheets.
+#
+# Semgrep has no CSS parser and the registry no CSS pack (p/css is 404), so these ship with
+# Ono and run in generic (regex) mode on stylesheet files, offline. Every rule carries a CWE:
+# sast.parse_semgrep_results drops results without one.
+rules:
+  - id: ono.css.import-plain-http
+    languages: [generic]
+    paths:
+      include: ["*.css", "*.scss", "*.sass", "*.less"]
+    severity: WARNING
+    message: "A stylesheet is imported over plain http; a network attacker can rewrite it."
+    metadata:
+      cwe: "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
+      category: security
+    pattern-regex: '(?i)@import\s+(url\(\s*)?["'']?\s*http://'
+
+  - id: ono.css.url-plain-http
+    languages: [generic]
+    paths:
+      include: ["*.css", "*.scss", "*.sass", "*.less"]
+    severity: INFO
+    message: "A resource (font, image) is fetched over plain http (mixed content)."
+    metadata:
+      cwe: "CWE-319: Cleartext Transmission of Sensitive Information"
+      category: security
+    pattern-regex: '(?i)(?<!@import\s)\burl\(\s*["'']?\s*http://'
+
+  - id: ono.css.script-in-style
+    languages: [generic]
+    paths:
+      include: ["*.css", "*.scss", "*.sass", "*.less"]
+    severity: ERROR
+    message: >-
+      Script in a stylesheet (CSS expression(), javascript: URL, -moz-binding or behavior:)
+      executes in browsers that honour it.
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      category: security
+    pattern-regex: '(?i)(\bexpression\s*\(|url\(\s*["'']?\s*javascript:|-moz-binding\s*:|\bbehavior\s*:)'
