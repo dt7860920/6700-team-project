@@ -102,12 +102,14 @@ JS_EXTENSIONS: tuple[str, ...] = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 """File suffixes routed to the Node sink oracle (:mod:`ono.verifier.oracle_js`)."""
 
 # The CWE families the Node oracle (``oracle_hooks.js``) actually instruments: command
-# injection, code injection (eval/Function/vm), SQL injection, path traversal / external
-# control of file name, SSRF and unsafe deserialization. These are the SAME CWE roots the
+# injection, code injection (eval/Function/vm), SQL injection (drivers + Sequelize), path
+# traversal / external control of file name, SSRF, unsafe deserialization, NoSQL operator
+# injection (mongodb/mongoose), and reflected unescaped output to an HTTP response - CWE-79
+# for an HTML body, CWE-91 for an XML one. These are the SAME CWE roots the
 # Python oracle already defines in ``_oracle.CWE_FAMILIES`` - a CWE number means the same
 # thing regardless of language, so :func:`~ono.verifier._oracle.family_of` and :func:`explain`
 # work unchanged for a JS result. Every other dynamically-provable-in-Python family (SSTI,
-# XPath, LDAP, NoSQL, XXE, open redirect, reflected output) has no JS hook yet - a JS/TS
+# XPath, LDAP, XXE, open redirect) has no JS hook yet - a JS/TS
 # finding in one of those stays honestly ``skipped``, never falsely failed.
 JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     {"CWE-78", "CWE-77", "CWE-88"}  # command injection
@@ -117,6 +119,9 @@ JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     | {"CWE-73"}  # external control of file name/path
     | {"CWE-918"}  # SSRF
     | {"CWE-502", "CWE-20"}  # unsafe deserialization
+    | {"CWE-943"}  # NoSQL operator injection (mongodb / mongoose)
+    | {"CWE-79", "CWE-80"}  # reflected unescaped output (HTML response body)
+    | {"CWE-91"}  # XML injection (XML response body)
 )
 
 
@@ -180,7 +185,8 @@ def oracle_supports(finding: Finding) -> str:
             return (
                 f"no JS/TS sink oracle for {finding.cwe} (dynamically proven JS/TS families: "
                 "command injection, code injection (eval/Function/vm), SQL injection, path "
-                "traversal / external control of file name, SSRF, unsafe deserialization - a "
+                "traversal / external control of file name, SSRF, unsafe deserialization, "
+                "NoSQL operator injection, reflected output (XSS / XML injection) - a "
                 "narrower set than the Python oracle covers)"
             )
         return ""

@@ -74,6 +74,9 @@ const CWE_FAMILIES = {
   'CWE-73': new Set(['CWE-73']),
   'CWE-918': new Set(['CWE-918']),
   'CWE-502': new Set(['CWE-502', 'CWE-20']),
+  'CWE-79': new Set(['CWE-79', 'CWE-80']),
+  'CWE-91': new Set(['CWE-91']),
+  'CWE-943': new Set(['CWE-943']),
 };
 
 function familyOf(cwe) {
@@ -168,6 +171,12 @@ class State {
 
   contains(value) {
     return this._contains(value, this.core);
+  }
+
+  // The WHOLE canary, metacharacter probe intact (``<x>`` for XSS / XML injection): an
+  // HTML/XML-escaped copy carries the core but no longer matches (mirrors _oracle.py).
+  containsFull(value) {
+    return this._contains(value, this.canary);
   }
 
   _contains(value, needle) {
@@ -553,15 +562,216 @@ function installDeserialization(state, installed) {
   }
 }
 
+// Sequelize funnels every raw query through Sequelize.prototype.query BEFORE it connects; a
+// network-less jail has no database, so the driver-level hooks above never see the SQL (the
+// connection fails first). Recording here keeps the hit honest: the SQL TEXT the target built
+// is exactly what would have been sent.
+function installSequelize(state, installed) {
+  const mod = tryRequire('sequelize');
+  const Sequelize = mod && (mod.Sequelize || mod);
+  if (Sequelize && Sequelize.prototype && typeof Sequelize.prototype.query === 'function') {
+    wrapQueryLike(Sequelize.prototype, ['query'], state, 'sequelize');
+    installed.push('sequelize');
+  }
+}
+
+// NoSQL operator injection (CWE-943), mirroring _oracle.py's pymongo hook: the canary core
+// lands inside a JavaScript operator string ($where/$function/$accumulator) or AS a
+// $-prefixed key. A plain field VALUE ({name: canary}) is not injection.
+const NOSQL_JS_OPERATORS = new Set(['$where', '$function', '$accumulator', '$expr']);
+
+function nosqlTainted(state, node, depth = 0) {
+  if (node == null || depth > 20) return false;
+  if (Array.isArray(node)) return node.some((v) => nosqlTainted(state, v, depth + 1));
+  if (typeof node !== 'object') return false;
+  for (const key of Object.keys(node)) {
+    if (key.startsWith('$') && state.contains(key)) return true;
+    if (NOSQL_JS_OPERATORS.has(key) && state.contains(node[key])) return true;
+    if (nosqlTainted(state, node[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+// The jail has no MongoDB: a real connect() would wait out server selection (30 s) and the
+// query would never be issued. connect() resolves immediately and the query methods record
+// the filter, then return an EMPTY result (a harness stand-in, never data) so the target's
+// code after the sink keeps running to completion.
+function emptyCursor() {
+  const cursor = {
+    toArray: async () => [],
+    next: async () => null,
+    hasNext: async () => false,
+    forEach: async () => {},
+    close: async () => {},
+    count: async () => 0,
+    [Symbol.asyncIterator]: async function* () {},
+  };
+  for (const chain of ['limit', 'skip', 'sort', 'project', 'filter', 'batchSize', 'hint']) {
+    cursor[chain] = () => cursor;
+  }
+  return cursor;
+}
+
+function installMongo(state, installed) {
+  const mongodb = tryRequire('mongodb');
+  if (mongodb && mongodb.Collection && mongodb.Collection.prototype) {
+    if (mongodb.MongoClient && mongodb.MongoClient.prototype) {
+      mongodb.MongoClient.prototype.connect = function () {
+        return Promise.resolve(this);
+      };
+      mongodb.MongoClient.prototype.close = function () {
+        return Promise.resolve();
+      };
+    }
+    const proto = mongodb.Collection.prototype;
+    for (const name of ['find', 'aggregate']) {
+      proto[name] = function (filter) {
+        state.record('CWE-943', `mongodb.${name}`, filter, nosqlTainted(state, filter));
+        return emptyCursor();
+      };
+    }
+    for (const name of [
+      'findOne',
+      'countDocuments',
+      'deleteOne',
+      'deleteMany',
+      'updateOne',
+      'updateMany',
+      'findOneAndUpdate',
+      'findOneAndDelete',
+    ]) {
+      proto[name] = function (filter) {
+        state.record('CWE-943', `mongodb.${name}`, filter, nosqlTainted(state, filter));
+        return Promise.resolve(name.startsWith('count') ? 0 : null);
+      };
+    }
+    installed.push('mongodb');
+  }
+  const mongoose = tryRequire('mongoose');
+  if (mongoose && mongoose.Query && mongoose.Query.prototype) {
+    const qproto = mongoose.Query.prototype;
+    for (const name of ['find', 'findOne', 'countDocuments', 'deleteOne', 'deleteMany', 'where']) {
+      const original = qproto[name];
+      if (typeof original !== 'function') continue;
+      qproto[name] = function (filter, ...rest) {
+        if (filter && typeof filter === 'object') {
+          state.record('CWE-943', `mongoose.${name}`, filter, nosqlTainted(state, filter));
+        }
+        return original.call(this, filter, ...rest);
+      };
+    }
+    installed.push('mongoose');
+  }
+}
+
+// Reflected unescaped output (CWE-79) and XML injection (CWE-91), mirroring _oracle.py's
+// werkzeug Response hook: the WHOLE canary (``<x>`` probe intact, i.e. not escaped) is in the
+// body written to an HTTP response. Content type decides which: an XML type is CWE-91, a
+// JSON / plain-text / binary type is neither (the browser will not parse it as markup), any
+// other (HTML, or unset) is CWE-79. Covers Express's res.send/res.json, which end here.
+// Proves tainted input reaches the response UNESCAPED; not DOM-based or stored XSS.
+const NON_MARKUP_TYPES = /^(application\/(json|octet-stream|pdf)|text\/(plain|csv)|image\/)/i;
+const XML_TYPES = /^(application|text)\/([\w.+-]*\+)?xml/i;
+
+function installHttpResponse(state, installed) {
+  const http = require('http');
+  const proto = http.ServerResponse && http.ServerResponse.prototype;
+  if (!proto) return;
+  const observe = (chunk, res) => {
+    if (chunk == null || typeof chunk === 'function') return;
+    if (!state.contains(chunk)) return;
+    let type = '';
+    try {
+      type = String((res.getHeader && res.getHeader('content-type')) || '');
+    } catch {
+      type = '';
+    }
+    if (NON_MARKUP_TYPES.test(type)) return;
+    const cwe = XML_TYPES.test(type) ? 'CWE-91' : 'CWE-79';
+    state.record(cwe, 'http.ServerResponse', chunk, state.containsFull(chunk));
+  };
+  for (const name of ['write', 'end']) {
+    const original = proto[name];
+    if (typeof original !== 'function') continue;
+    proto[name] = function (chunk, ...rest) {
+      observe(chunk, this);
+      return original.call(this, chunk, ...rest);
+    };
+  }
+  installed.push('http.response');
+}
+
+// A target whose dependencies include a NATIVE addon (bcrypt, libxmljs, sqlite3, ...) cannot
+// load in the jail when the builder fell back to `npm install --ignore-scripts` (no compiled
+// .node binding): the very first require() of the flagged module throws "Could not locate the
+// bindings file" before any sink can be reached. Such a module is replaced by an inert stub
+// (every property/call/construct returns the stub; never thenable) so the target's OWN code
+// still loads and runs to its sink. A stub is never a sink: no hook is ever installed on it,
+// so it cannot fire anything, only stop masking the real one. Stubs are listed in `hooks`
+// as "stub:<module>" for the record.
+const NATIVE_LOAD_ERROR =
+  /Could not locate the bindings file|\.node['"]?\s*$|\.node'|node-pre-gyp|NODE_MODULE_VERSION|was compiled against a different Node|invalid ELF header|Cannot find module '[^']*\.node'/m;
+
+function inertStub(name) {
+  const target = function () {};
+  let proxy;
+  const handler = {
+    get(_t, prop) {
+      if (prop === 'then') return undefined; // never a thenable: `await stub` resolves at once
+      if (prop === Symbol.toPrimitive) return () => '';
+      if (prop === 'toString' || prop === 'valueOf') return () => `[ono stub ${name}]`;
+      if (prop === '__esModule') return false;
+      return proxy;
+    },
+    apply() {
+      return proxy;
+    },
+    construct() {
+      return proxy;
+    },
+    set() {
+      return true;
+    },
+  };
+  proxy = new Proxy(target, handler);
+  return proxy;
+}
+
+function installNativeStubs(state, installed) {
+  const Module = require('module');
+  const originalLoad = Module._load;
+  const stubs = new Map();
+  Module._load = function (request, parent, isMain) {
+    try {
+      return originalLoad.call(this, request, parent, isMain);
+    } catch (err) {
+      const message = String((err && err.message) || err);
+      const bare = !request.startsWith('.') && !request.startsWith('/');
+      if ((bare || request.endsWith('.node')) && NATIVE_LOAD_ERROR.test(message)) {
+        if (!stubs.has(request)) {
+          stubs.set(request, inertStub(request));
+          installed.push(`stub:${request}`);
+        }
+        return stubs.get(request);
+      }
+      throw err;
+    }
+  };
+}
+
 function installHooks(state) {
   const installed = [];
   const installers = [
+    installNativeStubs, // first: later hooks' tryRequire() of a native-backed driver needs it
     installChildProcess,
     installEvalLike,
     installPathModule,
     installFs,
     installHttp,
     installSql,
+    installSequelize,
+    installMongo,
+    installHttpResponse,
     installDeserialization,
   ];
   for (const installer of installers) {

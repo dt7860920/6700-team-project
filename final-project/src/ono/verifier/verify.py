@@ -296,14 +296,7 @@ class GradedVerifier:
                             report.reachable += 1
                         if proven.rung >= RUNG_FIXED:
                             report.fixed += 1
-                        report_progress(
-                            f"Finding {done} of {total}: "
-                            + (
-                                f"PROVEN rung {proven.rung}"
-                                if proven.verified
-                                else f"unproven (rung {proven.rung})"
-                            )
-                        )
+                        report_progress(f"Finding {done} of {total}: {_outcome(proven)}")
                     if stopped:
                         break
                 report.dependencies = main_dep
@@ -710,6 +703,21 @@ def _patch_failure(
     if tests.status == "failed":
         return f"the patch applied and closed the hole, but tests failed: {tests.detail}"
     return "unknown"
+
+
+def _outcome(finding: Finding) -> str:
+    """One progress line for a verified finding. A finding the oracle never TRIED (no oracle
+    for its language/CWE, or the anchor is gone) says so instead of the bare "unproven",
+    which read as a failed proof after zero seconds of work."""
+    if finding.verified:
+        return f"PROVEN rung {finding.rung}"
+    checks = finding.verification.checks if finding.verification else []
+    for check in checks:
+        if check.status == "skipped":
+            return f"not attempted (rung {finding.rung}): {check.detail[:160]}"
+        if check.status == "failed":
+            return f"unproven (rung {finding.rung}): {check.detail[:160]}"
+    return f"unproven (rung {finding.rung})"
 
 
 def _apply(

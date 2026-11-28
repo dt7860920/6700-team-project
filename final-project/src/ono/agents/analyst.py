@@ -310,6 +310,7 @@ def finding_from_verdict(
     confidence = min(1.0, max(0.0, _as_float(args.get("confidence"), default=0.5)))
     title = str(args.get("title") or f"{cwe} in {file}")[:200]
     description = (str(args.get("description") or "") + anchored_note)[:4000]
+    cwe = reconcile_cwe(cwe, title)
     # Rung 2 = CWE + an evidence-backed source->sink trace (distinct read lines). The patch
     # slot stays empty until the fixer (3b-2); rung 3+ needs the graded verifier.
     distinct = {(t.file, t.line) for t in trace}
@@ -334,6 +335,29 @@ def finding_from_verdict(
         ),
         "",
     )
+
+
+# The SAST rule's CWE hint often survives into the verdict even when the analyst's own title
+# names a different bug class (dvws-node: "XML Injection" and a MongoDB $where filed under the
+# XSS rule's CWE-79). The verifier picks its oracle - and the CWE family a hit must match - by
+# this number, so a mislabel turns a provable finding into an instant "no oracle" skip.
+# Only CWE-79 is re-derived, and only from the analyst's OWN title.
+_CWE79_RELABELS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bno-?sql\b|\bmongo|\$where", re.IGNORECASE), "CWE-943"),
+    (re.compile(r"\bxml\s+injection\b|\bxml\s+(?:element|tag)\s+injection\b", re.I), "CWE-91"),
+    (re.compile(r"(?<!no)(?<!no-)\bsql\s+injection\b", re.IGNORECASE), "CWE-89"),
+)
+
+
+def reconcile_cwe(cwe: str, title: str) -> str:
+    """Correct a CWE-79 label whose title names another injection class (see above)."""
+    if cwe != "CWE-79" or re.search(r"\bxss\b|cross[- ]site", title, re.IGNORECASE):
+        return cwe
+    for pattern, replacement in _CWE79_RELABELS:
+        if pattern.search(title):
+            log.info("analyst: relabelling CWE-79 as %s from the title %r", replacement, title)
+            return replacement
+    return cwe
 
 
 def _norm_path(path: str) -> str:

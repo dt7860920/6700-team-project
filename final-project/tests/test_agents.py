@@ -828,3 +828,24 @@ def test_model_transport_errors_propagate_out_of_detect() -> None:
         )
     assert isinstance(info.value.__cause__, ModelError)
     assert executor.events == ["create s", "destroy s"]
+
+
+# -- CWE-79 relabelling from the analyst's own title (dvws-node regression) -----------------
+
+
+@pytest.mark.parametrize(
+    ("cwe", "title", "expected"),
+    [
+        ("CWE-79", "XML Injection", "CWE-91"),
+        ("CWE-79", "NoSQL injection via $where", "CWE-943"),
+        ("CWE-79", "MongoDB query injection", "CWE-943"),
+        ("CWE-79", "SQL Injection in get", "CWE-89"),
+        ("CWE-79", "Cross-Site Scripting (XSS) in search_note", "CWE-79"),  # model said XSS
+        ("CWE-79", "Reflected output", "CWE-79"),
+        ("CWE-89", "XML Injection", "CWE-89"),  # only CWE-79 is ever re-derived
+    ],
+)
+def test_reconcile_cwe(cwe: str, title: str, expected: str) -> None:
+    from ono.agents.analyst import reconcile_cwe
+
+    assert reconcile_cwe(cwe, title) == expected

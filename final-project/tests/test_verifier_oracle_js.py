@@ -136,12 +136,12 @@ def test_oracle_supports_a_ts_sql_injection_finding() -> None:
 
 
 def test_oracle_rejects_a_js_family_it_does_not_instrument() -> None:
-    """CWE-79 (reflected XSS) is dynamically proven in Python (werkzeug's Response hook) but
-    has no JS/TS hook yet - this must stay an honest, specific skip, never a silent pass."""
-    f = _finding("CWE-79", "server.js", 10, 5)
+    """CWE-1336 (SSTI) is dynamically proven in Python but has no JS/TS hook yet - this must
+    stay an honest, specific skip, never a silent pass."""
+    f = _finding("CWE-1336", "server.js", 10, 5)
     reason = oracle_supports(f)
     assert reason != ""
-    assert "no JS/TS sink oracle for CWE-79" in reason
+    assert "no JS/TS sink oracle for CWE-1336" in reason
     assert "narrower set than the Python oracle" in reason
 
 
@@ -163,7 +163,7 @@ def test_js_supported_cwes_cover_exactly_the_six_documented_families() -> None:
     expected_roots = {"CWE-78", "CWE-94", "CWE-89", "CWE-22", "CWE-73", "CWE-918", "CWE-502"}
     # every root must be supported, and every supported CWE must trace back to one of them
     assert expected_roots <= JS_SUPPORTED_CWES
-    assert "CWE-79" not in JS_SUPPORTED_CWES  # XSS is NOT one of them (Python-only hook)
+    assert {"CWE-79", "CWE-91", "CWE-943"} <= JS_SUPPORTED_CWES  # response + NoSQL hooks
     assert "CWE-1336" not in JS_SUPPORTED_CWES  # neither is SSTI
 
 
@@ -441,3 +441,204 @@ def test_js_sql_injection_is_proven_with_a_shimmed_driver(
         name="ws_sqli",
     )
     assert proven.verified is True and proven.rung >= 3
+
+
+# ---------------------------------------------------------------------------
+# Native addons, Sequelize, MongoDB and HTTP-response hooks (dvws-node regressions)
+# ---------------------------------------------------------------------------
+
+
+def _shim(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, modules: dict[str, str]) -> None:
+    root = tmp_path / "node_shim"
+    for name, source in modules.items():
+        pkg = root / name
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "index.js").write_text(source)
+        (pkg / "package.json").write_text(f'{{"name": "{name}", "main": "index.js"}}\n')
+    monkeypatch.setenv("NODE_PATH", str(root))
+
+
+# A native addon installed with --ignore-scripts: requiring it throws like `bindings` does.
+_BROKEN_NATIVE = "throw new Error('Could not locate the bindings file. Tried:\\n -> x.node');\n"
+_SEQUELIZE_SHIM = (
+    "class Sequelize {\n"
+    "  constructor() {}\n"
+    "  query(sql) { return Promise.reject(new Error('connect ECONNREFUSED')); }\n"
+    "}\n"
+    "module.exports = Sequelize;\nmodule.exports.Sequelize = Sequelize;\n"
+)
+_SEQUELIZE_APP = (
+    "const bcrypt = require('bcrypt');\n"
+    "const Sequelize = require('sequelize');\n"
+    "const db = new Sequelize('d', 'u', 'p', { dialect: 'mysql' });\n"
+    "async function get(username) {\n"
+    "  try { return await db.query(`SELECT * FROM p WHERE username = '${username}'`); }\n"  # 5
+    "  catch (e) { return e; }\n"
+    "}\n"
+    "async function getSafe(username) {\n"
+    "  try { return await db.query('SELECT * FROM p WHERE username = ?', { replacements: [username] }); }\n"  # noqa: E501  line 9
+    "  catch (e) { return e; }\n"
+    "}\n"
+    "module.exports = { get, getSafe, hash: bcrypt.hashSync };\n"
+)
+
+
+@node_required
+def test_js_native_addon_is_stubbed_and_sequelize_sqli_is_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"bcrypt": _BROKEN_NATIVE, "sequelize": _SEQUELIZE_SHIM})
+    poc = "require('./app.js').get(process.env.ONO_PAYLOAD);\n"
+    proven = _prove(
+        tmp_path,
+        {"app.js": _SEQUELIZE_APP},
+        cwe="CWE-89",
+        sink_file="app.js",
+        sink_line=5,
+        source_line=4,
+        poc=poc,
+        name="ws_seq",
+    )
+    assert proven.verified is True and proven.rung >= 3
+
+
+@node_required
+def test_js_sequelize_bound_replacement_is_not_sqli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"bcrypt": _BROKEN_NATIVE, "sequelize": _SEQUELIZE_SHIM})
+    poc = "require('./app.js').getSafe(process.env.ONO_PAYLOAD);\n"
+    proven = _prove(
+        tmp_path,
+        {"app.js": _SEQUELIZE_APP},
+        cwe="CWE-89",
+        sink_file="app.js",
+        sink_line=9,
+        source_line=8,
+        poc=poc,
+        name="ws_seq_safe",
+    )
+    assert proven.verified is False and proven.rung <= 2
+
+
+_MONGODB_SHIM = (
+    "class Collection { find() { throw new Error('real driver must not run'); } }\n"
+    "class MongoClient {\n"
+    "  connect() { return new Promise(() => {}); }\n"  # a real one waits out server selection
+    "  db() { return { collection: () => new Collection() }; }\n"
+    "}\n"
+    "module.exports = { MongoClient, Collection };\n"
+)
+_NOSQL_APP = (
+    "const { MongoClient } = require('mongodb');\n"
+    "async function search(name) {\n"
+    "  const client = new MongoClient('mongodb://x');\n"
+    "  await client.connect();\n"
+    "  const query = { $where: `this.type == 'public' && this.name == '${name}'` };\n"
+    "  return client.db('d').collection('notes').find(query).toArray();\n"  # line 6
+    "}\n"
+    "async function searchSafe(name) {\n"
+    "  const client = new MongoClient('mongodb://x');\n"
+    "  await client.connect();\n"
+    "  return client.db('d').collection('notes').find({ type: 'public', name }).toArray();\n"  # 11
+    "}\n"
+    "module.exports = { search, searchSafe };\n"
+)
+
+
+@node_required
+def test_js_mongodb_where_injection_is_proven(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"mongodb": _MONGODB_SHIM})
+    proven = _prove(
+        tmp_path,
+        {"app.js": _NOSQL_APP},
+        cwe="CWE-943",
+        sink_file="app.js",
+        sink_line=6,
+        source_line=2,
+        poc="require('./app.js').search(process.env.ONO_PAYLOAD);\n",
+        name="ws_nosql",
+    )
+    assert proven.verified is True and proven.rung >= 3
+
+
+@node_required
+def test_js_mongodb_plain_field_value_is_not_nosql_injection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"mongodb": _MONGODB_SHIM})
+    proven = _prove(
+        tmp_path,
+        {"app.js": _NOSQL_APP},
+        cwe="CWE-943",
+        sink_file="app.js",
+        sink_line=11,
+        source_line=8,
+        poc="require('./app.js').searchSafe(process.env.ONO_PAYLOAD);\n",
+        name="ws_nosql_safe",
+    )
+    assert proven.verified is False and proven.rung <= 2
+
+
+_RESPONSE_APP = (
+    "const http = require('http');\n"
+    "function escape(s) { return s.replace(/</g, '&lt;').replace(/>/g, '&gt;'); }\n"
+    "function handler(req, res) {\n"
+    "  const u = new URL(req.url, 'http://x');\n"
+    "  const q = u.searchParams.get('q') || '';\n"
+    "  if (u.pathname === '/xml') {\n"
+    "    res.setHeader('Content-Type', 'application/xml');\n"
+    "    res.end(`<profile><bio>${q}</bio></profile>`);\n"  # line 8: XML injection
+    "  } else if (u.pathname === '/safe') {\n"
+    "    res.setHeader('Content-Type', 'text/html');\n"
+    "    res.end(`<p>${escape(q)}</p>`);\n"  # line 11: escaped
+    "  } else if (u.pathname === '/json') {\n"
+    "    res.setHeader('Content-Type', 'application/json');\n"
+    "    res.end(JSON.stringify({ q }));\n"  # line 14: not markup
+    "  } else {\n"
+    "    res.setHeader('Content-Type', 'text/html');\n"
+    "    res.end(`<p>Hello ${q}</p>`);\n"  # line 17: reflected XSS
+    "  }\n"
+    "}\n"
+    "module.exports = { handler };\n"
+)
+
+
+def _drive(route: str) -> str:
+    return (
+        "const { handler } = require('./app.js');\n"
+        "const { PassThrough } = require('stream');\n"
+        "const http = require('http');\n"
+        "const req = new http.IncomingMessage(new PassThrough());\n"
+        f"req.url = '{route}?q=' + encodeURIComponent(process.env.ONO_PAYLOAD);\n"
+        "const res = new http.ServerResponse(req);\n"
+        "res.assignSocket(new PassThrough());\n"
+        "handler(req, res);\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("route", "cwe", "line", "expected"),
+    [
+        ("/", "CWE-79", 17, True),
+        ("/xml", "CWE-91", 8, True),
+        ("/xml", "CWE-79", 8, False),  # an XML body is not XSS
+        ("/safe", "CWE-79", 11, False),  # escaped: the <x> probe no longer matches
+        ("/json", "CWE-79", 14, False),  # JSON is not parsed as markup
+    ],
+)
+@node_required
+def test_js_response_hook(tmp_path: Path, route: str, cwe: str, line: int, expected: bool) -> None:
+    proven = _prove(
+        tmp_path,
+        {"app.js": _RESPONSE_APP},
+        cwe=cwe,
+        sink_file="app.js",
+        sink_line=line,
+        source_line=5,
+        poc=_drive(route),
+        name="ws_resp",
+    )
+    assert proven.verified is expected

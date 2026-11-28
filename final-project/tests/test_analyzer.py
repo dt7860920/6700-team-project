@@ -127,3 +127,36 @@ def test_verifier_counts_come_from_each_findings_verdict(
     result = _GradedVerifyAnalyzer(settings).run("scn_test", registry["pygoat"], ScanOptions())
     assert len(result.findings) == 4  # nothing is dropped
     assert (result.verifier_passed, result.verifier_failed, result.verifier_skipped) == (1, 1, 2)
+
+
+def test_summary_counts_only_proven_findings_as_verified() -> None:
+    """The scan's closing line must not call model-asserted findings "verified"."""
+    from ono.analyzer import AnalysisResult
+    from ono.models import Finding
+
+    def f(i: int, verified: bool) -> Finding:
+        return Finding(
+            finding_id=f"f{i}",
+            fingerprint=f"p{i}",
+            scan_id="s",
+            target_id="t",
+            title="x",
+            cwe="CWE-89",
+            severity="high",
+            file="a.py",
+            line_range=(i, i),
+            trace=[],
+            confidence=0.9,
+            rung=3 if verified else 2,
+            verified=verified,
+            description="",
+            patch_diff="",
+        )
+
+    assert AnalysisResult(findings=[f(1, False), f(2, False)]).summary == (
+        "2 findings (0 verified, 2 unproven)"
+    )
+    assert AnalysisResult(findings=[f(1, True), f(2, False)]).summary == (
+        "2 findings (1 verified, 1 unproven)"
+    )
+    assert AnalysisResult(findings=[f(1, True)]).summary == "1 verified finding"
