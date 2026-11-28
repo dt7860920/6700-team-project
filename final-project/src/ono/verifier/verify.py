@@ -406,10 +406,11 @@ class GradedVerifier:
             note,
         )
         v.checks.append(poc_check)
+        if poc is not None:
+            v.poc = poc.code  # kept even when it failed: shows WHY a finding stayed unproven
         if poc is None or poc_check.status != "passed":
             oracle.cleanup()
             return _apply(finding, finding.rung, verified=False, verification=v)
-        v.poc = poc.code
         rung = RUNG_REACHABLE
 
         # Rung 4: prove a fix works (applies, PoC no longer fires, tests pass).

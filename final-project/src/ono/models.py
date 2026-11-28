@@ -204,7 +204,10 @@ class Verification(BaseModel):
         ),
     )
     checks: list[VerificationCheck] = Field(default_factory=list)
-    poc: str = Field(default="", description="The read-only PoC script that proved rung 3.")
+    poc: str = Field(
+        default="",
+        description="The read-only PoC that proved rung 3, or the last one tried when none did.",
+    )
     evidence: str = Field(
         default="", description="What the oracle saw when the PoC fired (sink kind, argument)."
     )

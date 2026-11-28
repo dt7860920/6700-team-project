@@ -523,6 +523,7 @@ def test_js_sequelize_bound_replacement_is_not_sqli(
         name="ws_seq_safe",
     )
     assert proven.verified is False and proven.rung <= 2
+    assert proven.verification is not None and proven.verification.poc == poc  # kept to debug
 
 
 _MONGODB_SHIM = (
