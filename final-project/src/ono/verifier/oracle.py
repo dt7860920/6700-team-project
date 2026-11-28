@@ -202,8 +202,9 @@ def oracle_supports(finding: Finding) -> str:
                 "function-form sinks the uopz oracle hooks)"
             )
         return ""
-    suffix = finding.file.rsplit(".", 1)[-1] if "." in finding.file else "?"
-    return f"no dynamic sink oracle for .{suffix} files (Python, JS/TS and PHP only for now)"
+    name = finding.file.rsplit("/", 1)[-1]
+    kind = f".{name.rsplit('.', 1)[-1]} files" if "." in name else f"{name} files"
+    return f"no dynamic sink oracle for {kind} (Python, JS/TS and PHP only for now)"
 
 
 @dataclass(slots=True)

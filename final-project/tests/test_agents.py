@@ -867,7 +867,9 @@ def test_reconcile_cwe(cwe: str, title: str, expected: str) -> None:
             "The flagged line directly inserts user input into XML without any sanitization or encoding, making it vulnerable to XML",  # noqa: E501
             True,
         ),
+        ("used directly in the path resolution without any sanitizat", True),  # log-truncated
         # genuine dismissals
+        ("The input is validated and sanitized through JWT verification before use.", False),
         ("The input is constant and validated.", False),
         (
             "The 'node-version' input is not influenced by user input; it is hardcoded to '22.x'.",

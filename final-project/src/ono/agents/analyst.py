@@ -356,9 +356,10 @@ def finding_from_verdict(
 # self-contradiction, not a verdict; one in five dvws-node dismissals read like this.
 _AFFIRMS_FLAW = re.compile(
     r"\b(?:without|no|lacks?|lacking|missing)\s+(?:any\s+|proper\s+)?"
-    r"(?:saniti[sz]ation|validation|escaping|encoding|sanitizing|filtering)"
+    r"(?:saniti[sz]|validat|escap|encod|filter)\w*"
     r"|\bvulnerable to\b|\ballow(?:s|ing)\s+(?:an?\s+)?(?:attacker|arbitrary|for)"
-    r"|\bdirectly\s+(?:used|passed|inserted|incorporated|concatenated|included)",
+    r"|\bdirectly\s+(?:used|passed|inserted|incorporated|concatenated|included)"
+    r"|\b(?:used|passed|inserted|incorporated|concatenated|included)\s+directly\b",
     re.IGNORECASE,
 )
 _DENIES_FLAW = re.compile(
