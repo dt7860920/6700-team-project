@@ -98,7 +98,10 @@ export function buildMarkdown(scan: Scan, findings: Finding[]): string {
       for (const c of checks) out.push(`- ${c.name}: **${c.status}** — ${oneLine(c.detail)}`);
       out.push("");
     }
-    if (f.verification?.poc) out.push("**Proof of concept**", "", fence(f.verification.poc), "");
+    if (f.verification?.poc) {
+      const label = f.verified ? "Proof of concept" : "Last proof attempt (did not reach the sink)";
+      out.push(`**${label}**`, "", fence(f.verification.poc), "");
+    }
     if (f.patch_diff) out.push("**Proposed patch**", "", fence(f.patch_diff, "diff"), "");
     if (f.detection_rule) out.push("**Detection rule**", "", fence(f.detection_rule), "");
   });
