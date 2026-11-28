@@ -61,6 +61,20 @@ export interface Finding {
   description: string;
   patch_diff: string;
   detection_rule: string | null;
+  verification?: Verification | null;
+}
+
+export interface VerificationCheck {
+  name: string;
+  status: "passed" | "failed" | "skipped";
+  detail: string;
+}
+
+export interface Verification {
+  checks: VerificationCheck[];
+  poc?: string | null;
+  evidence?: string | null;
+  dependencies?: string | null;
 }
 
 export interface StageResult {
