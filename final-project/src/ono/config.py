@@ -337,7 +337,7 @@ class Settings(BaseSettings):
     # -- Agentic detection core (Deliverable 3, step 3b-1) ---------------------------
     # The planner and analyst are *definitions* (role prompt + tools + budget) on the one
     # pinned model; the orchestrator is deterministic code that enforces these budgets.
-    # Upper bound on model calls per scan: max_candidates * (1 + analyst_max_steps).
+    # Upper bound on model calls per scan: max_candidates * (analyst_max_steps + 1 + planner).
     planner_enabled: bool = Field(
         default=True,
         description=(

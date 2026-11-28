@@ -365,7 +365,7 @@ _AFFIRMS_FLAW = re.compile(
 _DENIES_FLAW = re.compile(
     r"\bnot\s+(?:vulnerable|exploitable|reachable|attacker|user)[- ]?|\bunreachable\b"
     r"|\b(?:is|are)\s+(?:validated|sanitized|escaped|parameteri[sz]ed|constant|hard-?coded)\b"
-    r"|\bfalse positive\b|\bconstant\b|\bhard-?coded\b",
+    r"|\bfalse positive\b|\bconstant\b|\bhard-?coded\b|\bnot directly\b|\b(?:allow|white)-?list",
     re.IGNORECASE,
 )
 _CONTRADICTION_PROMPT = (
@@ -388,7 +388,7 @@ def dismissal_contradicts_itself(reason: str) -> bool:
 # Only CWE-79 is re-derived, and only from the analyst's OWN title.
 _CWE79_RELABELS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bno-?sql\b|\bmongo|\$where", re.IGNORECASE), "CWE-943"),
-    (re.compile(r"\bxml\s+injection\b|\bxml\s+(?:element|tag)\s+injection\b", re.I), "CWE-91"),
+    (re.compile(r"\b(?:xml|soap)\s+(?:(?:element|tag)\s+)?injection\b", re.I), "CWE-91"),
     (re.compile(r"(?<!no)(?<!no-)\bsql\s+injection\b", re.IGNORECASE), "CWE-89"),
 )
 

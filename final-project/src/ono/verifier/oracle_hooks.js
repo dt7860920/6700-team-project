@@ -585,8 +585,11 @@ function installSequelize(state, installed) {
   if (!proto || typeof proto.query !== 'function') return;
   proto.query = function (sql) {
     const text = sql && typeof sql === 'object' && typeof sql.query === 'string' ? sql.query : sql;
+    // SQL that Sequelize itself generated (Model.findAll & co. inline ESCAPED values) is never
+    // injection: only a raw query called from outside the library counts as tainted.
+    const internal = /[\\/]sequelize[\\/]lib[\\/]/.test(new Error().stack.split('\n')[2] || '');
     if (typeof text === 'string') {
-      state.record('CWE-89', 'sequelize.query', text, state.contains(text));
+      state.record('CWE-89', 'sequelize.query', text, !internal && state.contains(text));
     }
     return Promise.resolve([[], 0]);
   };
@@ -935,16 +938,16 @@ function runOracle(config, root) {
     // the oracle before it reports - and, racing the PoC's request, before the sink runs. An
     // exit from TARGET code while the PoC runs is an environment artifact of the network-less
     // jail: it is ignored and recorded. An exit from the PoC ends the run (result first).
-    process.exit = (code) => {
-      const fromPoc = new Error().stack.split('\n').some((l) => l.includes(POC_ENTRY_NAME) || l.includes('.ono/poc'));
-      if (finished || fromPoc || !state.active) {
-        exitCode = code == null ? 0 : Number(code);
+    process.exit = (code = 0) => {
+      // Whose exit is it? The INNERMOST in-repo frame decides: the PoC calling target code
+      // that then exits still puts a PoC frame further down the stack.
+      const caller = state.repoStack()[0];
+      if (finished || !state.active || (caller && isPoc(caller.file))) {
+        exitCode = Number(code);
         finalize();
-        return undefined;
+      } else {
+        ignoredExits.push(`${caller ? `${caller.file}:${caller.line}` : 'a dependency'} exit(${code})`);
       }
-      const frame = state.repoStack().find((f) => !isPoc(f.file));
-      ignoredExits.push(`${frame ? `${frame.file}:${frame.line}` : 'target'} exit(${code == null ? 0 : code})`);
-      return undefined;
     };
 
     process.once('uncaughtException', onUncaught);

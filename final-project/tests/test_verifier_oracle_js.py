@@ -772,3 +772,29 @@ def test_js_sink_behind_a_native_password_check_is_reached(
         name="ws_bcrypt",
     )
     assert proven.verified is True and proven.rung >= 3
+
+
+@node_required
+def test_js_target_exit_inside_a_synchronous_poc_call_is_ignored(tmp_path: Path) -> None:
+    """The PoC calls target code that exits on bad input: a PoC frame is on the stack, but
+    the exit is the TARGET's, so the run continues and the sink is still reached."""
+    app = (
+        "const { execSync } = require('child_process');\n"
+        "function check(cfg) { if (!cfg) process.exit(1); }\n"
+        "function ping(host) {\n"
+        "  check(null);\n"
+        "  return execSync('ping -c 1 ' + host).toString();\n"  # line 5
+        "}\n"
+        "module.exports = { ping };\n"
+    )
+    proven = _prove(
+        tmp_path,
+        {"app.js": app},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=5,
+        source_line=3,
+        poc="try { require('./app.js').ping(process.env.ONO_PAYLOAD); } catch (e) {}\n",
+        name="ws_sync_exit",
+    )
+    assert proven.verified is True

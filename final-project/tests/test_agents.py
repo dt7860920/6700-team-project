@@ -702,7 +702,7 @@ def test_detect_runs_planner_then_analyst_per_candidate_in_one_sandbox(tmp_path:
         ("app/util.py", (5, 5), "CWE-502"),
         ("app/views.py", (16, 16), "CWE-89"),
     ]
-    assert report.budget_limit == 3 * (settings.analyst_max_steps + 1)
+    assert report.budget_limit == 3 * (settings.analyst_max_steps + 2)
     assert report.model_calls == model.n_calls == 3 * (1 + 2)  # planner + grep + verdict
     assert report.stopped_early == ""
     assert "2 raw finding(s) from 3 candidate(s)" in report.summary
@@ -728,7 +728,7 @@ def test_planner_disabled_makes_no_planner_call() -> None:
     model = ScriptedModel(default=action("dismiss", reason="no"))
     orch = DetectionOrchestrator(settings, model=model, executor=FakeExecutor())
     report = orch.detect("s", "t", FIXTURE_REPO, CANDIDATES)
-    assert model.n_calls == 3 and report.budget_limit == 3 * settings.analyst_max_steps
+    assert model.n_calls == 3 and report.budget_limit == 3 * (settings.analyst_max_steps + 1)
     assert all(o.plan is not None and o.plan.origin == "default" for o in report.outcomes)
     assert all(c["messages"][0]["content"] == ANALYST.system_prompt for c in model.calls)
 
@@ -747,7 +747,7 @@ def test_max_candidates_bounds_the_queue_and_the_budget() -> None:
     report = DetectionOrchestrator(settings, model=model, executor=FakeExecutor()).detect(
         "s", "t", FIXTURE_REPO, CANDIDATES
     )
-    assert len(report.outcomes) == 1 and report.budget_limit == 2 and model.n_calls == 1
+    assert len(report.outcomes) == 1 and report.budget_limit == 3 and model.n_calls == 1
 
 
 def test_unreadable_candidate_is_skipped_without_a_model_call() -> None:
@@ -837,6 +837,7 @@ def test_model_transport_errors_propagate_out_of_detect() -> None:
     ("cwe", "title", "expected"),
     [
         ("CWE-79", "XML Injection", "CWE-91"),
+        ("CWE-79", "SOAP Injection in username", "CWE-91"),
         ("CWE-79", "NoSQL injection via $where", "CWE-943"),
         ("CWE-79", "MongoDB query injection", "CWE-943"),
         ("CWE-79", "SQL Injection in get", "CWE-89"),
@@ -876,6 +877,7 @@ def test_reconcile_cwe(cwe: str, title: str, expected: str) -> None:
             False,
         ),
         ("The query is parameterized with bound replacements.", False),
+        ("Input is not directly passed to exec; it is mapped through an allowlist.", False),
         (
             "The 'receiver' iframe is not present in the HTML files, making the postMessage call unreachable.",  # noqa: E501
             False,
