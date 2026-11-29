@@ -323,6 +323,9 @@ _HTML_EXTENSIONS = frozenset(
     {".html", ".htm", ".xhtml", ".ejs", ".hbs", ".njk", ".jinja", ".jinja2"}
 )
 _CSS_EXTENSIONS = frozenset({".css", ".scss", ".sass", ".less"})
+_YAML_EXTENSIONS = frozenset({".yml", ".yaml"})  # CI workflows, compose, k8s manifests
+_TEMPLATE_EXTENSIONS = frozenset({".ejs", ".hbs", ".njk", ".jinja", ".jinja2"})  # in _HTML_
+_TEMPLATE_DIRS = frozenset({"templates", "views"})
 
 _REGEX_EXTENSIONS = frozenset({".py"})
 # What the fallback can honestly claim to cover (Python + the non-code file types).
@@ -365,29 +368,41 @@ def is_dockerfile(name: str) -> bool:
     )
 
 
+def is_server_template(file: str) -> bool:
+    """A server-rendered template (relative path): an HTML-family file that is a template
+    by extension (``.ejs``, ``.jinja``, ...) or by folder (Flask/Django ``templates/``,
+    Express ``views/``). Its raw-output tags are real XSS sinks, unlike static HTML."""
+    *dirs, name = file.lower().split("/")
+    suffix = Path(name).suffix
+    return suffix in _TEMPLATE_EXTENSIONS or (
+        suffix in _HTML_EXTENSIONS and bool(_TEMPLATE_DIRS.intersection(dirs))
+    )
+
+
 def is_config_or_markup(file: str) -> bool:
-    """A Dockerfile, HTML or CSS file (relative path): no data flow to trace or rank."""
+    """A Dockerfile, static HTML, CSS or YAML file (relative path): no data flow to trace or
+    rank. Server-side templates are not: they compete with code (:func:`is_server_template`)."""
     name = file.rsplit("/", 1)[-1]
     suffix = Path(name).suffix.lower()
-    return is_dockerfile(name) or suffix in _HTML_EXTENSIONS or suffix in _CSS_EXTENSIONS
-
-
-# Share of the candidate cap held back for Dockerfile / HTML / CSS hits. They have no
-# source->sink flow, so every ranking (Semgrep severity, threat-map reach tier) puts them
-# behind the code sinks; without a reserve a code-heavy queue cuts all of them.
-NON_CODE_RESERVE_DIVISOR = 4
+    if is_server_template(file):
+        return False
+    return (
+        is_dockerfile(name)
+        or suffix in _HTML_EXTENSIONS
+        or suffix in _CSS_EXTENSIONS
+        or suffix in _YAML_EXTENSIONS
+    )
 
 
 def cap_queue(candidates: Sequence[Candidate], max_candidates: int) -> list[Candidate]:
-    """``candidates[:max_candidates]``, except up to a quarter of the slots go to config and
-    markup hits that would otherwise be cut. Order is preserved."""
+    """The first ``max_candidates`` code hits (server-side templates included); config and
+    markup hits (Dockerfile, static HTML, CSS, YAML: almost always dismissed) only fill the
+    slots code leaves free. Order is preserved."""
     if len(candidates) <= max_candidates:
         return list(candidates)
-    reserve = max_candidates // NON_CODE_RESERVE_DIVISOR
-    held = [i for i, c in enumerate(candidates) if is_config_or_markup(c.file)][:reserve]
-    held_set = set(held)
-    rest = [i for i in range(len(candidates)) if i not in held_set]
-    keep = held_set | set(rest[: max_candidates - len(held)])
+    code = [i for i, c in enumerate(candidates) if not is_config_or_markup(c.file)]
+    rest = [i for i, c in enumerate(candidates) if is_config_or_markup(c.file)]
+    keep = set((code + rest)[:max_candidates])
     return [c for i, c in enumerate(candidates) if i in keep]
 
 

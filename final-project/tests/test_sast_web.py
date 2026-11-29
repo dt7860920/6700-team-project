@@ -213,19 +213,47 @@ def test_bundled_rules_run_under_real_semgrep(web_repo: Path) -> None:
     }
 
 
-# -- The candidate cap keeps room for config / markup hits -------------------------------
+# -- The candidate cap: config / markup hits only fill slots code leaves free ------------
 
 
 def _cands(files: list[str]) -> list[sast.Candidate]:
     return [sast.Candidate(file=f, line=1, cwe_hint="CWE-79", rule="r") for f in files]
 
 
-def test_cap_queue_reserves_a_quarter_for_config_and_markup() -> None:
-    code = [f"src/a{i}.js" for i in range(30)]
-    queue = _cands([*code, "Dockerfile", "public/a.html", "public/s.css"])
-    kept = [c.file for c in sast.cap_queue(queue, 8)]
-    # 8 // 4 = 2 slots held back; the rest go to the best-ranked code sinks, order kept
-    assert kept == [*code[:6], "Dockerfile", "public/a.html"]
+def test_cap_queue_cuts_config_and_markup_before_code() -> None:
+    # Non-code ranked first must still lose its slots to code ranked after it.
+    queue = _cands(["Dockerfile", ".github/workflows/ci.yml", *[f"src/a{i}.js" for i in range(8)]])
+    assert [c.file for c in sast.cap_queue(queue, 8)] == [f"src/a{i}.js" for i in range(8)]
+
+
+def test_cap_queue_fills_leftover_slots_with_non_code_in_order() -> None:
+    queue = _cands(["Dockerfile", "src/a.js", "public/a.html", "k8s/x.yaml", "src/b.py", "s.css"])
+    # 2 code hits, 4 slots: the first 2 non-code hits fill the rest; original order kept.
+    kept = [c.file for c in sast.cap_queue(queue, 4)]
+    assert kept == ["Dockerfile", "src/a.js", "public/a.html", "src/b.py"]
+
+
+@pytest.mark.parametrize(
+    ("file", "non_code"),
+    [
+        ("Dockerfile", True),
+        ("api.Dockerfile", True),
+        ("public/index.html", True),
+        ("templates.html", True),
+        ("views/x.css", True),
+        ("views/a.EJS", False),  # server-side templates compete with code
+        ("app/Templates/b.HTML", False),
+        ("templates/base.html", False),
+        ("s.scss", True),
+        (".github/workflows/ci.yml", True),
+        ("compose.YAML", True),
+        ("app.js", False),
+        ("yml.py", False),
+        ("Makefile", False),
+    ],
+)
+def test_is_config_or_markup(file: str, non_code: bool) -> None:
+    assert sast.is_config_or_markup(file) is non_code
 
 
 def test_cap_queue_is_a_plain_slice_when_nothing_is_cut() -> None:
@@ -233,12 +261,21 @@ def test_cap_queue_is_a_plain_slice_when_nothing_is_cut() -> None:
     assert sast.cap_queue(queue, 5) == queue
 
 
-def test_cap_queue_does_not_reserve_unused_slots() -> None:
+def test_cap_queue_ranks_server_templates_with_code() -> None:
+    queue = _cands(["index.html", "views/a.ejs", "templates/b.html", "src/a.js", "src/b.js"])
+    assert [c.file for c in sast.cap_queue(queue, 3)] == [
+        "views/a.ejs",
+        "templates/b.html",
+        "src/a.js",
+    ]
+
+
+def test_cap_queue_is_a_plain_slice_for_code_only_queues() -> None:
     queue = _cands([f"a{i}.py" for i in range(10)])
     assert [c.file for c in sast.cap_queue(queue, 4)] == ["a0.py", "a1.py", "a2.py", "a3.py"]
 
 
-def test_threat_map_cut_keeps_markup_candidates(tmp_path: Path) -> None:
+def test_threat_map_cut_drops_markup_before_code(tmp_path: Path) -> None:
     from ono.planning import threat_map
 
     (tmp_path / "public").mkdir()
@@ -250,5 +287,8 @@ def test_threat_map_cut_keeps_markup_candidates(tmp_path: Path) -> None:
     ]
     queue.append(sast.Candidate(file="public/index.html", line=9, cwe_hint="CWE-79", rule="html"))
     result = threat_map(tmp_path, queue, max_candidates=8, deadline_s=30)
-    assert len(result.queue) == 8
-    assert "public/index.html" in {c.file for c in result.queue}
+    assert len(result.queue) == 8 and result.cut == 5
+    assert "public/index.html" not in {c.file for c in result.queue}
+    # ... but with room to spare it stays.
+    roomy = threat_map(tmp_path, queue, max_candidates=13, deadline_s=30)
+    assert "public/index.html" in {c.file for c in roomy.queue}
