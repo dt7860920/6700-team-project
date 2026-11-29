@@ -29,6 +29,7 @@ Provisioning is best-effort and honest: ``skipped`` (no manifest), ``disabled``,
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
@@ -389,7 +390,9 @@ class GradedVerifier:
         # packages for every finding, but the stubbing idiom it suggests is language-specific.
         memory_hint = self.memory.seed_for(finding) if self.memory is not None else ""
         v.seeded = bool(memory_hint)
-        note = environment_note(dependencies, language_of(finding.file))
+        note = environment_note(dependencies, language_of(finding.file)) + self._handler_note(
+            toolbox, finding
+        )
         oracle = _oracle_for(finding, sandbox, timeout_s=self.settings.verifier_poc_timeout_s)
         canary = new_canary(finding.cwe)
         poc, poc_check = self._prove_reachable(
@@ -628,6 +631,24 @@ class GradedVerifier:
             name="tests_pass", status="failed", detail=f"{result.runner}: {result.summary}"
         )
 
+    def _handler_note(self, toolbox: ToolBox, finding: Finding) -> str:
+        """For a JS sink: which function holds the flagged line, so the prover drives THAT one
+        (live dvws-node scan: it mounted .export / updateBio instead of .get / exportProfileXml)."""
+        if language_of(finding.file) != "javascript":
+            return ""
+        line = finding.line_range[0]
+        listing = toolbox.dispatch(
+            ToolCall("read_lines", {"path": finding.file, "start": max(1, line - 150), "end": line})
+        ).text
+        name = enclosing_js_function(listing)
+        if not name:
+            return ""
+        module = "./" + finding.file.rsplit(".", 1)[0]
+        return (
+            f"\n- The flagged line is inside the function `{name}` of {finding.file}: drive THAT "
+            f"function (e.g. require('{module}').{name} if the module exports it), not another one."
+        )
+
     def _window(self, toolbox: ToolBox, finding: Finding) -> str:
         span = self.settings.context_lines
         start = max(1, finding.line_range[0] - span)
@@ -636,6 +657,25 @@ class GradedVerifier:
             ToolCall("read_lines", {"path": finding.file, "start": start, "end": end})
         )
         return result.text
+
+
+_JS_FUNCTION_HEAD = re.compile(
+    r"^\s*(?:"
+    r"(?P<prop>[A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)"
+    r"|(?:module\.)?exports\.(?P<export>[A-Za-z_$][\w$]*)\s*="
+    r"|(?:async\s+)?function\s+(?P<fn>[A-Za-z_$][\w$]*)\s*\("
+    r")"
+)
+
+
+def enclosing_js_function(numbered_lines: str) -> str:
+    """Name of the innermost named function above the last line of a ``N | code`` listing
+    (``get: async (req, res) =>``, ``exports.get =``, ``function get(``), or ""."""
+    for line in reversed(numbered_lines.splitlines()):
+        match = _JS_FUNCTION_HEAD.match(re.sub(r"^\s*\d+\s*\|\s?", "", line))
+        if match:
+            return match["prop"] or match["export"] or match["fn"]
+    return ""
 
 
 def _oracle_for(

@@ -874,3 +874,70 @@ def test_js_crashing_poc_with_an_open_server_reports_immediately(tmp_path: Path)
     )
     assert proven.verified is False and time.monotonic() - started < 10
     assert ".post is not a function" in proven.verification.checks[-1].detail  # type: ignore[union-attr]
+
+
+# dvws-node models/db.js: mongoose.createConnection(<unset env var>) THROWS at require time,
+# and a real connect retries forever - the model's PoCs all died here before any handler ran.
+_MONGOOSE_SHIM = (
+    "class Query { constructor(op) { this.op = op; }\n"
+    "  exec() { return new Promise(() => {}); } }\n"  # a real one buffers forever
+    "module.exports = {\n"
+    "  Query,\n"
+    # like real mongoose: only an explicit (non-string) URI argument throws
+    "  createConnection(...a) { if (a.length && typeof a[0] !== 'string') throw new Error('uri'); return {}; },\n"  # noqa: E501
+    "  connect() { return new Promise(() => {}); },\n"
+    "};\n"
+)
+_MONGOOSE_APP = (
+    "const mongoose = require('mongoose');\n"
+    "mongoose.createConnection(process.env.MONGO_URL);\n"  # unset in the jail
+    "mongoose.connect(process.env.MONGO_URL);\n"
+    "const { execSync } = require('child_process');\n"
+    "async function run(host) {\n"
+    "  await new mongoose.Query('findOne').exec();\n"  # a lookup before the sink
+    "  return execSync('ping -c 1 ' + host).toString();\n"  # line 7
+    "}\n"
+    "module.exports = { run };\n"
+)
+
+
+@node_required
+def test_js_mongoose_at_require_time_does_not_block_the_sink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shim(tmp_path, monkeypatch, {"mongoose": _MONGOOSE_SHIM})
+    proven = _prove(
+        tmp_path,
+        {"app.js": _MONGOOSE_APP},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=7,
+        source_line=5,
+        poc="require('./app.js').run(process.env.ONO_PAYLOAD).catch(() => {});\n",
+        name="ws_mongoose",
+        poc_timeout_s=10.0,
+    )
+    assert proven.verified is True
+
+
+def test_enclosing_js_function_names_the_handler_holding_the_sink() -> None:
+    from ono.verifier.verify import enclosing_js_function
+
+    listing = "\n".join(
+        f"{i} | {line}"
+        for i, line in enumerate(
+            [
+                "module.exports = {",
+                "  save: async (req, res) => {",
+                "  },",
+                "  get: async (req, res) => {",
+                "    const r = { release: process.release };",  # not a function
+                "    exec(cmd, (err, out) => {",  # an inner callback, not a name
+                "      sequelize.query(`SELECT ${req.params.u}`);",
+            ],
+            start=1,
+        )
+    )
+    assert enclosing_js_function(listing) == "get"
+    assert enclosing_js_function("1 | exports.fetch = function (req, res) {\n2 | x()") == "fetch"
+    assert enclosing_js_function("1 | const a = 1;") == ""

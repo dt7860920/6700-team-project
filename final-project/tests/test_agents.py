@@ -902,3 +902,20 @@ def test_self_contradicting_dismissal_is_challenged_once(sandbox: LocalSandbox) 
     model = ScriptedModel([action("dismiss", reason=bad), action("dismiss", reason=bad)])
     out = _run(model, sandbox, max_steps=1)
     assert out.verdict == "dismiss" and model.n_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "rejected"),
+    [
+        ("process.env.ONO_PAYLOAD = 'whoami';\nrun(process.env.ONO_PAYLOAD)", True),
+        ('os.environ["ONO_PAYLOAD"] = "x"\nrun(os.environ["ONO_PAYLOAD"])', True),
+        ("const p = process.env.ONO_PAYLOAD;\nif (p === 'x') {}", False),
+        ("const p = '<u>' + process.env.ONO_PAYLOAD + '</u>';", False),
+    ],
+)
+def test_prover_rejects_a_poc_that_overwrites_the_canary(code: str, rejected: bool) -> None:
+    """dvws-node: the model set ONO_PAYLOAD = 'whoami' - the canary can then never be seen."""
+    from ono.agents.prover import _accept
+
+    poc, why = _accept(ToolCall("submit_poc", {"code": code}), is_js="process.env" in code)
+    assert (poc is None and "do not assign ONO_PAYLOAD" in why) is rejected

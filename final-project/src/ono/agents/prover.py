@@ -30,6 +30,8 @@ MAX_POC_CHARS = 12_000
 # none at all, ...) is not reliable enough to gate on.
 _CODE_FENCE = re.compile(r"```[A-Za-z0-9_+-]*\s*\n(.*?)```", re.DOTALL)
 _PAYLOAD_REF = re.compile(r"ONO_PAYLOAD")
+# process.env.ONO_PAYLOAD = ... / os.environ["ONO_PAYLOAD"] = ... (not == / ===)
+_PAYLOAD_ASSIGN = re.compile(r"ONO_PAYLOAD['\"]?\]?\s*=(?!=)")
 
 
 @dataclass(slots=True)
@@ -128,6 +130,12 @@ def _accept(call: ToolCall, *, is_js: bool) -> tuple[Poc | None, str]:
             '(os.environ["ONO_PAYLOAD"] in Python, process.env.ONO_PAYLOAD in JavaScript/'
             "TypeScript) and pass it into the application; a hard-coded payload cannot be "
             "verified"
+        )
+    if _PAYLOAD_ASSIGN.search(code):
+        return None, (
+            "do not assign ONO_PAYLOAD: the verifier sets it to the exact value it watches for; "
+            "read it unchanged and put it where attacker input enters (use your own variable "
+            "if you need to wrap it)"
         )
     ok, why = _language_ok(code, is_js=is_js)
     if not ok:

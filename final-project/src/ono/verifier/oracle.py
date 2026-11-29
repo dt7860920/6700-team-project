@@ -343,7 +343,7 @@ def _explain(result: OracleResult, finding: Finding, *, full_traceback: bool) ->
             parts.append("the script raised:\n" + result.poc_error.strip()[-_TAIL:])
         else:
             parts.append("the script raised: " + _last_line(result.poc_error))
-        hint = _import_failure_hint(result.poc_error)
+        hint = _import_failure_hint(result.poc_error, js=language_of(finding.file) == "javascript")
         if hint:
             parts.append(hint)
     elif result.poc_exit not in (0, None):
@@ -358,7 +358,7 @@ def _last_line(text: str) -> str:
     return lines[-1][:300] if lines else ""
 
 
-def _import_failure_hint(traceback_text: str) -> str:
+def _import_failure_hint(traceback_text: str, *, js: bool = False) -> str:
     """Turn a common import-time crash into an actionable instruction for the next attempt.
 
     The dominant real-app failure is the PoC dying while importing the app (module-level
@@ -382,6 +382,12 @@ def _import_failure_hint(traceback_text: str) -> str:
     if last.startswith(("OperationalError", "ConnectionError", "ConnectionRefusedError")) or (
         "connect" in traceback_text and ("Error" in last)
     ):
+        if js:
+            return (
+                "the app opened a database/network connection at require time; before the "
+                "require(), overwrite that factory on the module object the app imports (e.g. "
+                "require('<client>').connect = () => ...) or set the env var it reads"
+            )
         return (
             "the app opened a database/network connection at import time; stub it with "
             "unittest.mock (patch the connect/engine factory the module imports, .start() it "

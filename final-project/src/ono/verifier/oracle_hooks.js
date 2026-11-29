@@ -674,7 +674,18 @@ function installMongo(state, installed) {
   }
   const mongoose = tryRequire('mongoose');
   if (mongoose && mongoose.Query && mongoose.Query.prototype) {
+    // No database in the jail. dvws-node models/db.js calls createConnection(<unset env var>)
+    // at require time, which THROWS before any handler runs; and a real connect would retry
+    // forever while queries buffer. So: connections open nothing, queries resolve empty.
+    const createConnection = mongoose.createConnection.bind(mongoose);
+    mongoose.createConnection = () => createConnection(); // no URI = an unopened connection
+    mongoose.connect = () => Promise.resolve(mongoose);
     const qproto = mongoose.Query.prototype;
+    qproto.exec = function () {
+      const op = String(this.op || '');
+      return Promise.resolve(op === 'find' ? [] : /count/i.test(op) ? 0 : null);
+    };
+    if (mongoose.Model) mongoose.Model.prototype.save = function () { return Promise.resolve(this); };
     for (const name of ['find', 'findOne', 'countDocuments', 'deleteOne', 'deleteMany', 'where']) {
       const original = qproto[name];
       if (typeof original !== 'function') continue;
