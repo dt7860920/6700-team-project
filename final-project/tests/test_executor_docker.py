@@ -717,8 +717,9 @@ def test_run_tests_detects_and_runs_pytest_shaped_repo(
     try:
         result = sbx.run_tests(timeout_s=20)
         assert result.runner == "pytest" and result.detected is True
-        # python:3.13-slim has no pytest: detected, ran, failed with a clear summary
-        assert result.passed is False and "pytest" in result.summary.lower()
+        # python:3.13-slim has no pytest: detected and ran, but a missing runner is
+        # inconclusive (it says nothing about a patch), with a clear summary
+        assert result.passed is None and "pytest" in result.summary.lower()
         assert result.run is not None and result.run.exit_code not in (0, None)
     finally:
         sbx.destroy()

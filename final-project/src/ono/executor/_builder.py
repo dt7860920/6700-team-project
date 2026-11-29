@@ -1109,16 +1109,53 @@ def dir_size(root: str) -> int:
     return total
 
 
+_SHIM_UNSAFE = re.compile(r'["$`\\\n]')
+
+
+def _shim_node_bins(bin_dir: str, node_modules: str) -> None:
+    """Replace each ``.bin/<cli>`` symlink with a regular ``sh`` script that runs its target,
+    so a test script that calls a package CLI (``"test": "mocha"``) still works in the jail.
+    The path is relative to the shim, so it resolves wherever ``/deps`` is extracted. A
+    target outside ``node_modules``, or not a regular file, is dropped like any symlink."""
+    root = os.path.realpath(node_modules)
+    real_bin = os.path.realpath(bin_dir)
+    for name in os.listdir(bin_dir):
+        link = os.path.join(bin_dir, name)
+        if not os.path.islink(link):
+            continue
+        target = os.path.realpath(link)
+        os.remove(link)
+        rel = os.path.relpath(target, real_bin)
+        if not target.startswith(root + os.sep) or not os.path.isfile(target):
+            continue
+        if _SHIM_UNSAFE.search(rel) or _SHIM_UNSAFE.search(name):
+            continue
+        with open(target, "rb") as fh:
+            first = fh.readline(256)
+        # npm CLIs are almost always `#!/usr/bin/env node`; run those with node (no exec
+        # bit needed), anything else with its own interpreter line.
+        run = (
+            f'"$d/{rel}"'
+            if first.startswith(b"#!") and b"node" not in first
+            else f'node "$d/{rel}"'
+        )
+        with open(link, "w", encoding="utf-8") as out:
+            out.write(f'#!/bin/sh\nd=$(dirname "$0")\nexec {run} "$@"\n')
+        os.chmod(link, 0o755)
+
+
 def _strip_node_modules_symlinks(node_modules: str) -> None:
-    """Remove every symlink under a freshly-installed ``node_modules`` (CLI shims in
-    ``.bin/`` - themselves symlinks to a package's own script - are the common case, but
-    any stray symlink is removed the same way). The workspace-archive validator this
-    builder's output goes through (shared with every snapshot, see ``archive.py``) rejects
-    symlink members outright; `require()` never needs them, only a shell invoking a
-    package's CLI binary would, which nothing in the jail or the oracle ever does.
+    """Remove every symlink under a freshly-installed ``node_modules``: the workspace-archive
+    validator this builder's output goes through (shared with every snapshot, see
+    ``archive.py``) rejects symlink members outright. The top-level ``.bin/`` CLI links are
+    first turned into shim scripts (:func:`_shim_node_bins`), since the verifier runs the
+    target's own ``npm test``; nested ``.bin/`` dirs are dropped. `require()` needs none.
     """
+    top_bin = os.path.join(node_modules, ".bin")
+    if os.path.isdir(top_bin) and not os.path.islink(top_bin):
+        _shim_node_bins(top_bin, node_modules)
     for dirpath, dirnames, filenames in os.walk(node_modules, topdown=True):
-        if os.path.basename(dirpath) == ".bin":
+        if os.path.basename(dirpath) == ".bin" and dirpath != top_bin:
             shutil.rmtree(dirpath, ignore_errors=True)
             dirnames[:] = []  # already removed; do not descend into it
             continue

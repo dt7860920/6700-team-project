@@ -1156,7 +1156,8 @@ class Sandbox:
                 command = (
                     "command -v npm >/dev/null 2>&1 || "
                     "{ echo 'npm is not available in the sandbox image' >&2; exit 127; }; "
-                    "npm test --silent"
+                    # provisioned CLIs (mocha, jest ...) are shims in /deps, not ./node_modules
+                    f'PATH="{SANDBOX_DEPS}/node_modules/.bin:$PATH" npm test --silent'
                 )
             if runner == "none":
                 return TestRunResult(

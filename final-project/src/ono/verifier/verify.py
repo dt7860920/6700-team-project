@@ -627,6 +627,21 @@ class GradedVerifier:
                 status="skipped",
                 detail=f"{result.runner}: inconclusive ({result.summary})",
             )
+        # Blame the patch only if the suite passes without it: many targets' suites fail in
+        # the network-less jail (no database, no server), patched or not. The reset undoes
+        # the patch; every caller resets or re-stages before using the jail again.
+        try:
+            sandbox.reset()
+            baseline = sandbox.run_tests(timeout_s=self.settings.verifier_tests_timeout_s)
+        except ExecutorError:
+            baseline = None  # no baseline: keep the plain failure
+        if baseline is not None and baseline.passed is not True:
+            return VerificationCheck(
+                name="tests_pass",
+                status="skipped",
+                detail=f"{result.runner}: inconclusive (the suite does not pass without the "
+                f"patch either: {baseline.summary})",
+            )
         return VerificationCheck(
             name="tests_pass", status="failed", detail=f"{result.runner}: {result.summary}"
         )
