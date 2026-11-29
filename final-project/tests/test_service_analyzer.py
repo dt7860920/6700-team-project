@@ -277,6 +277,76 @@ def test_semgrep_results_feed_the_orchestrator_when_available(
     assert any("rule: ono.threatmap.sql-query-built-from-input" in p for p in prompts)
 
 
+def _cut_order_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Target:
+    """25 unreachable ERROR hits ranked ahead of 1 reachable WARNING hit (app.py:7)."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "consts.py").write_text("import os\n" + 'os.system("ls")\n' * 25)
+    (src / "app.py").write_text(
+        "import os\nfrom flask import Flask, request\napp = Flask(__name__)\n\n"
+        "@app.route('/ping')\ndef ping():\n"
+        "    return os.system('ping ' + request.args['host'])\n"
+    )
+
+    def hit(path: str, line: int, rule: str, severity: str) -> dict[str, Any]:
+        meta = {"cwe": "CWE-78: OS Command Injection"}
+        return {
+            "check_id": rule,
+            "path": path,
+            "start": {"line": line},
+            "extra": {"severity": severity, "metadata": meta},
+        }
+
+    results = [hit("consts.py", n, "t.error-cmd", "ERROR") for n in range(2, 27)]
+    results.append(hit("app.py", 7, "t.warning-cmd", "WARNING"))
+    monkeypatch.setattr(sast, "run_semgrep", lambda root, rulesets: {"results": results})
+    return Target(
+        target_id="cut-order",
+        name="cut-order",
+        kind="repo",
+        languages=["python"],
+        source=str(src),
+        snapshot="x",
+    )
+
+
+def test_reachable_warning_beats_unreachable_errors_for_the_max_candidates_cut(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one cut comes after the threat map: a reachable WARNING past position
+    ``max_candidates`` in severity order still reaches the analyst, under its own rule."""
+    target = _cut_order_repo(tmp_path, monkeypatch)
+    model = ScriptedModel(default=action("dismiss", reason="no"))
+    analyzer = _analyzer(_settings(workspace, max_candidates=20, planner_enabled=False), model)
+    result = analyzer.run("s", target, ScanOptions())
+
+    assert result.stages[1].summary == "26 candidate(s)"
+    assert "6 cut by max_candidates" in result.stages[2].summary
+    assert model.n_calls == 20
+    assert "rule: t.warning-cmd" in model.calls[0]["messages"][1]["content"]
+
+
+@pytest.mark.parametrize("how", ["disabled", "failed"])
+def test_without_the_threat_map_the_sast_list_is_still_cut_by_severity(
+    how: str, workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _cut_order_repo(tmp_path, monkeypatch)
+    if how == "failed":
+
+        def boom(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("engine bug")
+
+        monkeypatch.setattr("ono.analyzer.threat_map", boom)
+    model = ScriptedModel(default=action("dismiss", reason="no"))
+    settings = _settings(
+        workspace, max_candidates=20, planner_enabled=False, threat_map_enabled=how != "disabled"
+    )
+    analyzer = _analyzer(settings, model)
+    analyzer.run("s", target, ScanOptions())
+    prompts = [c["messages"][1]["content"] for c in model.calls]
+    assert model.n_calls == 20 and all("rule: t.error-cmd" in p for p in prompts)
+
+
 # -- Snippet target goes through the jail too -----------------------------------------
 
 

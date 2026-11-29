@@ -897,9 +897,12 @@ def shortlist(
     *,
     rulesets: Iterable[str],
     languages: Iterable[str] = (),
-    max_candidates: int,
+    max_candidates: int | None,
 ) -> Shortlist:
-    """Semgrep first, regex fallback; always returns a bounded, deduplicated queue.
+    """Semgrep first, regex fallback; a deduplicated queue in :func:`rank` order.
+
+    ``max_candidates`` caps it with :func:`cap_queue`; ``None`` keeps every hit, for a
+    caller that ranks the full list itself (the threat map) and cuts after that.
 
     When the fallback ran on a target it cannot fully see, ``Shortlist.degraded`` says so
     (see :func:`fallback_degradation`); callers must surface it rather than read an empty
@@ -938,7 +941,7 @@ def shortlist(
             log.warning("sast: static analysis degraded - %s", degraded)
 
     unique = dedupe(candidates)
-    if len(unique) > max_candidates:
+    if max_candidates is not None and len(unique) > max_candidates:
         log.info("sast: trimming %d candidate(s) to max_candidates=%d", len(unique), max_candidates)
         unique = cap_queue(unique, max_candidates)
     return Shortlist(
