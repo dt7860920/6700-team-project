@@ -156,6 +156,30 @@ The jail blocks all egress EXCEPT loopback, so this always works:
 If `supertest` IS declared by the target (check package.json), `require('supertest')(app).get(...)`
 is a shorter equivalent - use whichever is available."""
 
+_HANDLER_SCAFFOLD_JS = """\
+If the sink is inside an exported route handler (e.g. `module.exports = { fetch: (req, res) =>
+...}` in a controllers/ file), you do NOT need the whole app, its route table or its database:
+mount THAT handler on a minimal Express app and send it one request. The flagged line still
+runs (this is not a re-implementation - the handler is the target's own code):
+  const express = require('express'), http = require('http');
+  const handler = require('./controllers/<file>').<exportedName>;
+  const app = express(); app.use(express.json());
+  app.post('/t/:param', handler);           // any path; match the method/params it reads
+  const srv = app.listen(0, '127.0.0.1', () => {
+    const body = JSON.stringify({ <field>: process.env.ONO_PAYLOAD });
+    const req = http.request({ host: '127.0.0.1', port: srv.address().port, method: 'POST',
+      path: '/t/x', headers: { 'content-type': 'application/json',
+        'content-length': Buffer.byteLength(body) /*, authorization: 'Bearer ' + token */ } },
+      (res) => { res.resume(); res.on('end', () => srv.close()); });
+    req.on('error', () => srv.close());
+    req.end(body);
+  });
+Notes: Node's http has NO http.post - use http.request as above. If the handler verifies a JWT
+(jwt.verify(token, process.env.X, options)), set process.env.X first and sign a token with the
+same library and the issuer/options it checks: require('jsonwebtoken').sign({ user: 'u' },
+process.env.X, { issuer: '...' }). A 404 / "Cannot GET|POST" reply means the path or method is
+wrong - the handler never ran."""
+
 _IMPORT_STUB_RECIPE_PHP = """\
 Handle include-time dependencies FIRST. Including the app often runs top-level code that
 needs a constant, an environment value or a superglobal the jail does not set, raising before
@@ -330,10 +354,10 @@ def scaffold_for(finding: Finding, window_text: str) -> str:
     framework = detect_framework(finding, window_text)
     parts: list[str] = [
         "HOW TO REACH THE SINK (drive the application, do not call the sink yourself):",
-        "- Import and drive the TARGET's OWN app object. Do NOT define a new application "
-        "(no fresh Flask(__name__) / express() / new route of your own): a re-implemented app "
-        "does not contain the flagged line, so the oracle never sees it and the finding cannot "
-        "be proven. You must exercise the real code at the sink.",
+        "- Drive the TARGET's OWN code. Do NOT re-implement it (no fresh Flask(__name__) / "
+        "express() app with routes of your own logic): a re-implemented app does not contain "
+        "the flagged line, so the oracle never sees it and the finding cannot be proven. "
+        "Mounting the target's own exported handler on a minimal app IS allowed (see below).",
         f"- Attacker entry point (drive THIS): {entry_hint(finding)}",
         f"- Flagged sink to reach: {finding.location} ({finding.cwe})",
         _LANGUAGE_LINE.get(language, _LANGUAGE_LINE["python"]),
@@ -349,5 +373,7 @@ def scaffold_for(finding: Finding, window_text: str) -> str:
         parts.append(f"Detected framework: {framework}.")
         parts.append(_FRAMEWORK_SCAFFOLDS[framework])
         parts.append("")
+    if language == "javascript":
+        parts += [_HANDLER_SCAFFOLD_JS, ""]
     parts.append(_GENERIC_SCAFFOLD_BY_LANGUAGE.get(language, _GENERIC_SCAFFOLD))
     return "\n".join(parts)

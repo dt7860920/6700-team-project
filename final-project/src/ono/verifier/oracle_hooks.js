@@ -995,13 +995,10 @@ function main(argv, root) {
       error: `${err && err.name ? err.name : 'Error'}: ${err && err.message ? err.message : err}`,
     }))
     .then((result) => {
-      const line = RESULT_MARKER + JSON.stringify(result) + '\n';
-      if (result && result.exit_code != null) {
-        // The PoC asked to exit: honour it only after the result line is flushed.
-        process.stdout.write(line, () => realExit(result.exit_code));
-      } else {
-        process.stdout.write(line);
-      }
+      // Exit once the result line is flushed: nothing after it matters, and a server the PoC
+      // left open would otherwise keep Node alive until the jail kills it (exit 137, 60 s).
+      const code = result && result.exit_code != null ? result.exit_code : 0;
+      process.stdout.write(RESULT_MARKER + JSON.stringify(result) + '\n', () => realExit(code));
     });
 }
 

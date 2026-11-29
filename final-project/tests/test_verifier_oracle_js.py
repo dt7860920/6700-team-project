@@ -847,3 +847,30 @@ def test_js_lingering_process_without_a_hit_reports_at_the_watchdog(tmp_path: Pa
     assert proven.verified is False
     detail = proven.verification.checks[-1].detail if proven.verification else ""
     assert "time limit" not in detail  # the oracle reported instead of being killed
+
+
+@node_required
+def test_js_crashing_poc_with_an_open_server_reports_immediately(tmp_path: Path) -> None:
+    """Live scan: 'http.post is not a function' with a server already listening -> the result
+    was printed but Node stayed alive until the jail killed it (exit 137 after 60 s)."""
+    import time
+
+    poc = (
+        "const payload = process.env.ONO_PAYLOAD;\n"
+        "require('http').createServer(() => {}).listen(0, '127.0.0.1');\n"
+        "require('http').post('x');\n"  # TypeError, like the model's script
+    )
+    started = time.monotonic()
+    proven = _prove(
+        tmp_path,
+        {"app.js": _LINGERING_APP},
+        cwe="CWE-78",
+        sink_file="app.js",
+        sink_line=4,
+        source_line=3,
+        poc=poc,
+        name="ws_crash",
+        poc_timeout_s=30.0,
+    )
+    assert proven.verified is False and time.monotonic() - started < 10
+    assert ".post is not a function" in proven.verification.checks[-1].detail  # type: ignore[union-attr]
