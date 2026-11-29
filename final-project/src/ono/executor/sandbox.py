@@ -1141,19 +1141,14 @@ class Sandbox:
             command = ""
             # A bare tests/ or test/ dir says nothing about the language: in a Node project
             # (package.json, no Python marker) it holds mocha/jest tests, not pytest ones.
-            python_marker = bool(
-                names
-                & {
-                    "pytest.ini",
-                    "conftest.py",
-                    "pyproject.toml",
-                    "setup.py",
-                    "setup.cfg",
-                    "requirements.txt",
-                }
-            ) or any(_PYTEST_FILE.match(n) for n in names)
-            node_project = "package.json" in names and not python_marker
-            if not node_project and (names & _PYTEST_MARKERS or python_marker):
+            pytest_marker = bool(names & {"pytest.ini", "conftest.py"}) or any(
+                _PYTEST_FILE.match(n) for n in names
+            )
+            python_project = pytest_marker or bool(
+                names & {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"}
+            )
+            node_project = "package.json" in names and not python_project
+            if pytest_marker or (bool(names & _PYTEST_MARKERS) and not node_project):
                 runner = "pytest"
                 command = "python3 -m pytest -q --no-header -p no:cacheprovider --color=no"
             elif "package.json" in names:

@@ -705,6 +705,9 @@ def test_run_tests_detection(sandbox: Sandbox, fake: FakeDocker, manager: Sandbo
     fake.run_handler = lambda cmd: (1, b"", b"No module named pytest\n")
     assert sandbox.run_tests().runner == "none"  # the fixture repo has no tests
     ws = fake.workspace(sandbox.container_id or "")
+    (ws / "pyproject.toml").write_text("")  # a project file alone is not a test suite
+    assert sandbox.run_tests().runner == "none"
+    (ws / "pyproject.toml").unlink()
     (ws / "tests").mkdir()
     result = sandbox.run_tests(timeout_s=5)
     # pytest itself missing: inconclusive, it says nothing about the patch
