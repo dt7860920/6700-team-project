@@ -1095,3 +1095,112 @@ def test_handler_note_ignores_the_previous_functions_token_check() -> None:
     )
     name, own = _enclosing(listing)
     assert name == "open" and "authorization" not in own and "exec(" in own
+
+
+# Regression for the live dvws-node finding "the script never reached controllers/storage.js:91"
+# (PR #146 review). The handler, shape for shape: Bearer token -> jwt.verify(token, secret,
+# {issuer}) -> path.resolve(... + req.body.filename) -> res.download. The model's PoCs failed
+# by sending no token, then by signing with the wrong issuer; a correct one must prove it.
+_JWT_SHIM = (
+    "const tok = (secret, o) => 'signed:' + secret + ':' + (o && o.issuer);\n"
+    "module.exports = {\n"
+    "  sign: (payload, secret, o) => tok(secret, o),\n"
+    "  verify: (t, secret, o) => {\n"
+    "    if (t !== tok(secret, o)) throw new Error('invalid signature');\n"
+    "    return { user: 'u' };\n"
+    "  },\n"
+    "};\n"
+)
+_STORAGE_JS = (
+    "const jwt = require('jsonwebtoken');\n"
+    "const path = require('path');\n"
+    "const options = { issuer: 'https://github.com/snoopysecurity' };\n"
+    "module.exports = {\n"
+    "  fetch: (req, res) => {\n"
+    "    const token = req.headers.authorization.split(' ')[1];\n"
+    "    const result = jwt.verify(token, process.env.JWT_SECRET, options);\n"
+    "    const filename = path.resolve(process.cwd() + '/public/uploads/' + result.user + '/' + req.body.filename);\n"  # noqa: E501
+    "    res.download(filename);\n"  # line 9: the flagged sink (dvws storage.js:91)
+    "  },\n"
+    "};\n"
+)
+
+
+def _storage_poc(headers: str) -> str:
+    return (
+        "process.env.JWT_SECRET = 's';\n"
+        "const jwt = require('jsonwebtoken');\n"
+        "const { fetch } = require('./controllers/storage.js');\n"
+        f"const headers = {headers};\n"
+        "try {\n"
+        "  fetch({ headers, body: { filename: '../../' + process.env.ONO_PAYLOAD } },\n"
+        "        { download() {} });\n"
+        "} catch (e) { console.error(e.message); }\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("headers", "proven", "why"),
+    [
+        (  # a token signed exactly as the handler verifies it
+            "{ authorization: 'Bearer ' + jwt.sign({ user: 'u' }, process.env.JWT_SECRET, "
+            "{ issuer: 'https://github.com/snoopysecurity' }) }",
+            True,
+            "",
+        ),
+        ("{}", False, "never reached"),  # scan scn_60de1481f248: no Authorization header
+        (  # scan scn_6e5982ffb30e: signed with the wrong issuer -> jwt.verify rejects it
+            "{ authorization: 'Bearer ' + jwt.sign({ user: 'u' }, process.env.JWT_SECRET, "
+            "{ issuer: 'example' }) }",
+            False,
+            "never reached",
+        ),
+    ],
+)
+@node_required
+def test_js_dvws_storage_fetch_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, headers: str, proven: bool, why: str
+) -> None:
+    _shim(tmp_path, monkeypatch, {"jsonwebtoken": _JWT_SHIM})
+    finding = _prove(
+        tmp_path,
+        {"controllers/storage.js": _STORAGE_JS},
+        cwe="CWE-22",
+        sink_file="controllers/storage.js",
+        sink_line=9,
+        source_line=6,
+        poc=_storage_poc(headers),
+        name="ws_storage",
+    )
+    assert finding.verified is proven
+    detail = finding.verification.checks[-1].detail if finding.verification else ""
+    assert why in detail
+
+
+@node_required
+def test_prover_hint_for_dvws_storage_fetch_names_handler_and_secret(tmp_path: Path) -> None:
+    """For the same file the prover is told which handler to mount and how to sign the token."""
+    seen: list[str] = []
+    ws = tmp_path / "ws_storage_hint"
+    (ws / "controllers").mkdir(parents=True)
+    (ws / "controllers" / "storage.js").write_text(_STORAGE_JS)
+
+    def script(messages: list[dict[str, Any]], tools: Any) -> str:
+        if messages[0]["content"] == PROVER.system_prompt:
+            seen.append(messages[1]["content"])
+            return action("submit_poc", code="process.env.ONO_PAYLOAD;\n", how="x")
+        return action("submit_patch", diff=_NOOP_PATCH, summary="noop")
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="service",
+        model_service_url="http://model.test/v1",
+        executor_token=SecretStr("unit-test-token-0123456789"),
+        workspace_dir=tmp_path,
+        max_verifier_retries=1,
+    )
+    GradedVerifier(
+        settings, model=ScriptedModel(script=script), executor=FakeExecExecutor()
+    ).verify("scn_js", ws, [_finding("CWE-22", "controllers/storage.js", 9, 6)])
+    assert "MOUNT THIS HANDLER: require('./controllers/storage').fetch" in seen[0]
+    assert "Authorization: Bearer" in seen[0] and "process.env.JWT_SECRET" in seen[0]
