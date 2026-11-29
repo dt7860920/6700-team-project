@@ -109,7 +109,7 @@ JS_EXTENSIONS: tuple[str, ...] = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 # Python oracle already defines in ``_oracle.CWE_FAMILIES`` - a CWE number means the same
 # thing regardless of language, so :func:`~ono.verifier._oracle.family_of` and :func:`explain`
 # work unchanged for a JS result. Every other dynamically-provable-in-Python family (SSTI,
-# XPath, LDAP, XXE, open redirect) has no JS hook yet - a JS/TS
+# XPath, LDAP, XXE) has no JS hook yet - a JS/TS
 # finding in one of those stays honestly ``skipped``, never falsely failed.
 JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     {"CWE-78", "CWE-77", "CWE-88"}  # command injection
@@ -122,6 +122,7 @@ JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     | {"CWE-943"}  # NoSQL operator injection (mongodb / mongoose)
     | {"CWE-79", "CWE-80"}  # reflected unescaped output (HTML response body)
     | {"CWE-91"}  # XML injection (XML response body)
+    | {"CWE-601"}  # open redirect (external Location header)
 )
 
 
@@ -186,7 +187,8 @@ def oracle_supports(finding: Finding) -> str:
                 f"no JS/TS sink oracle for {finding.cwe} (dynamically proven JS/TS families: "
                 "command injection, code injection (eval/Function/vm), SQL injection, path "
                 "traversal / external control of file name, SSRF, unsafe deserialization, "
-                "NoSQL operator injection, reflected output (XSS / XML injection) - a "
+                "NoSQL operator injection, reflected output (XSS / XML injection), open "
+                "redirect - a "
                 "narrower set than the Python oracle covers)"
             )
         return ""

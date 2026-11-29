@@ -636,18 +636,40 @@ class GradedVerifier:
         (live dvws-node scan: it mounted .export / updateBio instead of .get / exportProfileXml)."""
         if language_of(finding.file) != "javascript":
             return ""
-        line = finding.line_range[0]
-        listing = toolbox.dispatch(
-            ToolCall("read_lines", {"path": finding.file, "start": max(1, line - 150), "end": line})
-        ).text
-        name = enclosing_js_function(listing)
+        # Scan upward in small windows: one 150-line read is cut at the tool-output cap and
+        # then names the function ABOVE the real one (dvws users.js:218 -> getLoginLogs).
+        line, name, seen, below = finding.line_range[0], "", "", ""
+        for end in range(line, max(0, line - 200), -25):
+            chunk = toolbox.dispatch(
+                ToolCall(
+                    "read_lines", {"path": finding.file, "start": max(1, end - 24), "end": end}
+                )
+            ).text
+            name, head = _enclosing(chunk)
+            if name:
+                seen = head + "\n" + below  # only the handler's own lines, head to sink
+                break
+            below = chunk + "\n" + below
         if not name:
             return ""
         module = "./" + finding.file.rsplit(".", 1)[0]
-        return (
+        note = (
             f"\nMOUNT THIS HANDLER: require('{module}').{name} - the flagged line is inside "
             f"`{name}`. Do not use another export of {finding.file} or start the whole app."
         )
+        if "headers.authorization" in seen:  # the model never sent the token (dvws save/fetch)
+            secret = re.search(r"jwt\.verify\([^,]+,\s*process\.env\.(\w+)", seen)
+            note += (
+                "\nIt reads req.headers.authorization first: send 'Authorization: Bearer <token>'"
+            )
+            if secret:
+                note += (
+                    f", setting process.env.{secret[1]} first and signing the token with "
+                    f"require('jsonwebtoken').sign({{ user: 'u' }}, process.env.{secret[1]}, "
+                    "<the options this file passes to jwt.verify, e.g. its issuer>)"
+                )
+            note += "."
+        return note
 
     def _window(self, toolbox: ToolBox, finding: Finding) -> str:
         span = self.settings.context_lines
@@ -671,11 +693,17 @@ _JS_FUNCTION_HEAD = re.compile(
 def enclosing_js_function(numbered_lines: str) -> str:
     """Name of the innermost named function above the last line of a ``N | code`` listing
     (``get: async (req, res) =>``, ``exports.get =``, ``function get(``), or ""."""
-    for line in reversed(numbered_lines.splitlines()):
-        match = _JS_FUNCTION_HEAD.match(re.sub(r"^\s*\d+\s*\|\s?", "", line))
+    return _enclosing(numbered_lines)[0]
+
+
+def _enclosing(numbered_lines: str) -> tuple[str, str]:
+    """``(name, the listing from that function's head down)``, or ``("", "")``."""
+    lines = numbered_lines.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        match = _JS_FUNCTION_HEAD.match(re.sub(r"^\s*\d+\s*\|\s?", "", lines[i]))
         if match:
-            return match["prop"] or match["export"] or match["fn"]
-    return ""
+            return match["prop"] or match["export"] or match["fn"], "\n".join(lines[i:])
+    return "", ""
 
 
 def _oracle_for(

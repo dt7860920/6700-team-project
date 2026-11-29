@@ -979,3 +979,119 @@ def test_prover_is_told_which_handler_holds_the_sink_before_the_recipe(tmp_path:
     prompt = seen[0]
     hint = prompt.index("MOUNT THIS HANDLER: require('./app').ping")
     assert hint < prompt.index("HOW TO REACH THE SINK")
+
+
+_REDIRECT_APP = (
+    "function go(req, res, target) {\n"
+    "  res.statusCode = 302;\n"
+    "  res.setHeader('Location', 'http://' + target);\n"  # line 3: external, attacker host
+    "  res.end();\n"
+    "}\n"
+    "function goLocal(req, res, target) {\n"
+    "  res.statusCode = 302;\n"
+    "  res.setHeader('Location', '/home?next=' + target);\n"  # line 8: same-site, safe
+    "  res.end();\n"
+    "}\n"
+    "function goTrusted(req, res, target) {\n"
+    "  res.statusCode = 302;\n"
+    "  res.setHeader('Location', 'https://trusted.example/login?next=' + target);\n"  # line 13
+    "  res.end();\n"
+    "}\n"
+    "module.exports = { go, goLocal, goTrusted };\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("fn", "line", "expected"),
+    [("go", 3, True), ("goLocal", 8, False), ("goTrusted", 13, False)],  # fixed host: not open
+)
+@node_required
+def test_js_open_redirect(tmp_path: Path, fn: str, line: int, expected: bool) -> None:
+    """dvws-node users.js:99 res.redirect('http://' + req.params.redirect) was 'not attempted'."""
+    poc = (
+        f"const {{ {fn} }} = require('./app.js');\n"
+        "const { PassThrough } = require('stream');\n"
+        "const http = require('http');\n"
+        "const req = new http.IncomingMessage(new PassThrough());\n"
+        "const res = new http.ServerResponse(req);\n"
+        "res.assignSocket(new PassThrough());\n"
+        f"{fn}(req, res, process.env.ONO_PAYLOAD);\n"
+    )
+    proven = _prove(
+        tmp_path,
+        {"app.js": _REDIRECT_APP},
+        cwe="CWE-601",
+        sink_file="app.js",
+        sink_line=line,
+        source_line=1,
+        poc=poc,
+        name="ws_redirect",
+    )
+    assert proven.verified is expected
+
+
+@node_required
+def test_handler_hint_survives_a_long_listing_and_names_the_token(tmp_path: Path) -> None:
+    """Live scan: one 150-line read was cut at the 6000-char tool cap, so the hint named the
+    function ABOVE the real one (users.js:218 -> getLoginLogs) and the model mounted it."""
+    filler = "".join(f"    const pad{i} = '{'x' * 90}';\n" for i in range(70))  # ~7 KB
+    app = (
+        "module.exports = {\n"
+        "  above: (req, res) => {\n"
+        f"{filler}"
+        "  },\n"
+        "  target: (req, res) => {\n"
+        "    const token = req.headers.authorization.split(' ')[1];\n"
+        "    jwt.verify(token, process.env.APP_SECRET, options);\n"
+        "    require('child_process').execSync('ping ' + req.query.h);\n"
+        "  },\n"
+        "};\n"
+    )
+    sink = (
+        app.splitlines().index("    require('child_process').execSync('ping ' + req.query.h);") + 1
+    )
+    seen: list[str] = []
+    ws = tmp_path / "ws_long"
+    ws.mkdir()
+    (ws / "app.js").write_text(app)
+
+    def script(messages: list[dict[str, Any]], tools: Any) -> str:
+        if messages[0]["content"] == PROVER.system_prompt:
+            seen.append(messages[1]["content"])
+            return action("submit_poc", code="process.env.ONO_PAYLOAD;\n", how="x")
+        return action("submit_patch", diff=_NOOP_PATCH, summary="noop")
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="service",
+        model_service_url="http://model.test/v1",
+        executor_token=SecretStr("unit-test-token-0123456789"),
+        workspace_dir=tmp_path,
+        max_verifier_retries=1,
+    )
+    GradedVerifier(
+        settings, model=ScriptedModel(script=script), executor=FakeExecExecutor()
+    ).verify("scn_js", ws, [_finding("CWE-78", "app.js", sink, sink - 2)])
+    assert "MOUNT THIS HANDLER: require('./app').target" in seen[0]
+    assert "Authorization: Bearer" in seen[0] and "process.env.APP_SECRET" in seen[0]
+
+
+def test_handler_note_ignores_the_previous_functions_token_check() -> None:
+    """The auth line must come from the handler's own body, not the function above it."""
+    from ono.verifier.verify import _enclosing
+
+    listing = "\n".join(
+        f"{i} | {line}"
+        for i, line in enumerate(
+            [
+                "  login: (req, res) => {",
+                "    const t = req.headers.authorization;",  # the PREVIOUS function's check
+                "  },",
+                "  open: (req, res) => {",
+                "    exec(req.query.c);",
+            ],
+            start=1,
+        )
+    )
+    name, own = _enclosing(listing)
+    assert name == "open" and "authorization" not in own and "exec(" in own

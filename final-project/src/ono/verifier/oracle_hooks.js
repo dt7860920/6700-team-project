@@ -79,6 +79,7 @@ const CWE_FAMILIES = {
   'CWE-79': new Set(['CWE-79', 'CWE-80']),
   'CWE-91': new Set(['CWE-91']),
   'CWE-943': new Set(['CWE-943']),
+  'CWE-601': new Set(['CWE-601']),
 };
 
 function familyOf(cwe) {
@@ -725,6 +726,18 @@ function installHttpResponse(state, installed) {
     if (NON_MARKUP_TYPES.test(type)) return;
     const cwe = XML_TYPES.test(type) ? 'CWE-91' : 'CWE-79';
     state.record(cwe, 'http.ServerResponse', chunk, state.containsFull(chunk));
+  };
+  // Open redirect (CWE-601): the canary is in the HOST of an absolute Location (scheme://HOST
+  // or //HOST), i.e. the attacker picks where the user goes. A fixed host with the canary only
+  // in the path/query (https://trusted/login?next=...) or a same-site path is not open.
+  // Express res.redirect() -> res.location() -> setHeader('Location').
+  const setHeader = proto.setHeader;
+  proto.setHeader = function (name, value) {
+    if (String(name).toLowerCase() === 'location' && state.contains(value)) {
+      const host = /^\s*(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(String(value));
+      state.record('CWE-601', 'http.ServerResponse.location', value, !!host && state.contains(host[1]));
+    }
+    return setHeader.call(this, name, value);
   };
   for (const name of ['write', 'end']) {
     const original = proto[name];
