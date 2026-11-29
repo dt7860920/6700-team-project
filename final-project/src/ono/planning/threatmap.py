@@ -428,11 +428,6 @@ def threat_map(
         hits_at.setdefault((hit.file, hit.line), []).append(hit)
     covered: set[tuple[str, int, str]] = set()
     queue: list[tuple[int, Candidate]] = []
-    # Functions that read attacker input, by identity: one pass, so the unmapped-tier lookup
-    # below stays linear when the SAST list is uncapped (thousands of hits on a big repo).
-    reads_source = {
-        id(ctx.fn) for ctx in contexts if any(e.kind == "source" for e in ctx.tainted.values())
-    }
     for c in candidates:
         covered.add((c.file, c.line, c.cwe_hint))
         here = hits_at.get((c.file, c.line), [])
@@ -445,7 +440,7 @@ def threat_map(
             tier = "constant"
             enriched = _enrich(c, tier, None, None)
         else:
-            tier = _tier_for_unmapped(c, by_module, reads_source)
+            tier = _tier_for_unmapped(c, by_module, contexts)
             enriched = _enrich(c, tier, None, None)
         if tier != "unmapped":
             result.matched += 1
@@ -495,15 +490,20 @@ def _resolve(
     return (None, None) if hit.taint_gated else ("dynamic", None)
 
 
-def _tier_for_unmapped(c: Candidate, by_module: dict[str, Module], reads_source: set[int]) -> str:
+def _tier_for_unmapped(
+    c: Candidate, by_module: dict[str, Module], contexts: list[FunctionTaint]
+) -> str:
     module = by_module.get(c.file)
     if module is None:
         return "unmapped"
     fn = module.function_at(c.line)
     if fn is None:
         return "unmapped"
-    if fn.nearest_entry() is not None or id(fn) in reads_source:
+    if fn.nearest_entry() is not None:
         return "in-entry"
+    for ctx in contexts:
+        if ctx.fn is fn and any(e.kind == "source" for e in ctx.tainted.values()):
+            return "in-entry"
     return "unmapped"
 
 

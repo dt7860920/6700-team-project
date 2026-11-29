@@ -852,9 +852,7 @@ class ServiceAnalyzer(BaseAnalyzer):
             self._workspace,
             rulesets=self.settings.sast_ruleset.split(","),
             languages=target.languages,
-            # No cut here: the plan stage ranks the full list by reachability, then cuts to
-            # max_candidates. Cutting first by severity would drop reachable WARNING hits.
-            max_candidates=None,
+            max_candidates=self.settings.max_candidates,
         )
         log.info(
             "service backend: sast engine=%s (%s) -> %d candidate(s) for %s",
@@ -912,8 +910,8 @@ class ServiceAnalyzer(BaseAnalyzer):
         if not candidates:
             return Plan(steps=["REPORT none (no SAST candidates)"])
         mode = "planner+analyst" if self.settings.planner_enabled else "analyst"
-        queue = sast.cap_queue(candidates, self.settings.max_candidates)
-        return Plan(steps=[f"{mode} {c.file}:{c.line} ({c.cwe_hint})" for c in queue], queue=queue)
+        queue = candidates[: self.settings.max_candidates]
+        return Plan(steps=[f"{mode} {c.file}:{c.line} ({c.cwe_hint})" for c in queue])
 
     # -- Stage 4 ------------------------------------------------------------
     def analyze(
