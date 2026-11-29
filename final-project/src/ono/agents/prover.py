@@ -102,10 +102,12 @@ def _task_prompt(
         f"Source -> sink trace (lines the analyst read):\n{trace}\n\n"
         f"The sink and its surroundings (each line is 'N | code'; the flagged line is "
         f"{f.line_range[0]}):\n{window_text}\n\n"
-        f"{scaffold_for(f, window_text)}\n\n"
     )
+    # Right before the recipe, where a small model still reads it (at the end, after the
+    # long scaffold, the live run's model ignored which handler to mount).
     if environment_note:
-        text += environment_note + "\n\n"
+        text += environment_note.strip() + "\n\n"
+    text += f"{scaffold_for(f, window_text)}\n\n"
     if memory_hint and previous is None:
         text += memory_hint + "\n\n"
     if previous is not None:

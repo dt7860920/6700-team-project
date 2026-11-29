@@ -368,6 +368,13 @@ def _import_failure_hint(traceback_text: str, *, js: bool = False) -> str:
     """
     tail = traceback_text.strip().splitlines()[-1:] or [""]
     last = tail[0]
+    if js and "Cannot read properties of undefined" in last:
+        return (
+            "a value the code read was undefined: either a request input your request did not "
+            "send (a header such as Authorization, a body field, a route parameter - send every "
+            "input the handler reads before the flagged line) or an env var a module reads at "
+            "require time (set process.env.<VAR> before the require())"
+        )
     if "KeyError" in last and "environ" in traceback_text:
         return (
             "the app read a required environment variable at import time; set it with "

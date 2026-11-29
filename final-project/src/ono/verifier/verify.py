@@ -645,8 +645,8 @@ class GradedVerifier:
             return ""
         module = "./" + finding.file.rsplit(".", 1)[0]
         return (
-            f"\n- The flagged line is inside the function `{name}` of {finding.file}: drive THAT "
-            f"function (e.g. require('{module}').{name} if the module exports it), not another one."
+            f"\nMOUNT THIS HANDLER: require('{module}').{name} - the flagged line is inside "
+            f"`{name}`. Do not use another export of {finding.file} or start the whole app."
         )
 
     def _window(self, toolbox: ToolBox, finding: Finding) -> str:

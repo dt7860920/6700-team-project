@@ -707,17 +707,27 @@ def test_run_tests_detection(sandbox: Sandbox, fake: FakeDocker, manager: Sandbo
     ws = fake.workspace(sandbox.container_id or "")
     (ws / "tests").mkdir()
     result = sandbox.run_tests(timeout_s=5)
-    assert result.runner == "pytest" and result.detected and result.passed is False
+    # pytest itself missing: inconclusive, it says nothing about the patch
+    assert result.runner == "pytest" and result.detected and result.passed is None
     assert "pytest" in result.summary and result.command.startswith("python3 -m pytest")
+    fake.run_handler = lambda cmd: (1, b"1 failed in 0.01s\n", b"")
+    assert sandbox.run_tests().passed is False
     fake.run_handler = lambda cmd: (0, b"3 passed in 0.01s\n", b"")
     assert sandbox.run_tests().passed is True
     fake.run_handler = lambda cmd: (5, b"no tests ran\n", b"")
     assert sandbox.run_tests().passed is None
-    (ws / "tests").rmdir()
+    # dvws-node: a test/ dir of mocha tests next to package.json is a Node suite, not pytest
     (ws / "package.json").write_text("{}")
+    assert sandbox.run_tests().runner == "npm"
+    (ws / "pyproject.toml").write_text("")  # a Python repo with JS tooling stays pytest
+    assert sandbox.run_tests().runner == "pytest"
+    (ws / "pyproject.toml").unlink()
+    (ws / "tests").rmdir()
     fake.run_handler = lambda cmd: (127, b"", b"npm is not available in the sandbox image\n")
     result = sandbox.run_tests()
-    assert result.runner == "npm" and result.passed is False and "npm" in result.summary
+    assert result.runner == "npm" and result.passed is None and "npm" in result.summary
+    fake.run_handler = lambda cmd: (1, b"", b"1 failing\n")
+    assert sandbox.run_tests().passed is False
 
 
 # ---------------------------------------------------------------------------

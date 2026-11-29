@@ -941,3 +941,41 @@ def test_enclosing_js_function_names_the_handler_holding_the_sink() -> None:
     assert enclosing_js_function(listing) == "get"
     assert enclosing_js_function("1 | exports.fetch = function (req, res) {\n2 | x()") == "fetch"
     assert enclosing_js_function("1 | const a = 1;") == ""
+
+
+@node_required
+def test_prover_is_told_which_handler_holds_the_sink_before_the_recipe(tmp_path: Path) -> None:
+    """Live scan: the model mounted the wrong export when this hint sat at the prompt's end."""
+    app = (
+        "module.exports = {\n"
+        "  other: (req, res) => res.end('x'),\n"
+        "  ping: (req, res) => {\n"
+        "    require('child_process').execSync('ping ' + req.query.h);\n"  # line 4
+        "  },\n"
+        "};\n"
+    )
+    seen: list[str] = []
+    ws = tmp_path / "ws_hint"
+    ws.mkdir()
+    (ws / "app.js").write_text(app)
+
+    def script(messages: list[dict[str, Any]], tools: Any) -> str:
+        if messages[0]["content"] == PROVER.system_prompt:
+            seen.append(messages[1]["content"])
+            return action("submit_poc", code="process.env.ONO_PAYLOAD;\n", how="x")
+        return action("submit_patch", diff=_NOOP_PATCH, summary="noop")
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="service",
+        model_service_url="http://model.test/v1",
+        executor_token=SecretStr("unit-test-token-0123456789"),
+        workspace_dir=tmp_path,
+        max_verifier_retries=1,
+    )
+    GradedVerifier(
+        settings, model=ScriptedModel(script=script), executor=FakeExecExecutor()
+    ).verify("scn_js", ws, [_finding("CWE-78", "app.js", 4, 3)])
+    prompt = seen[0]
+    hint = prompt.index("MOUNT THIS HANDLER: require('./app').ping")
+    assert hint < prompt.index("HOW TO REACH THE SINK")

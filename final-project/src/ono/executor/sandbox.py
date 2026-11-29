@@ -1139,7 +1139,21 @@ class Sandbox:
             names = {e.path for e in listing.entries}
             runner: TestRunner = "none"
             command = ""
-            if names & _PYTEST_MARKERS or any(_PYTEST_FILE.match(n) for n in names):
+            # A bare tests/ or test/ dir says nothing about the language: in a Node project
+            # (package.json, no Python marker) it holds mocha/jest tests, not pytest ones.
+            python_marker = bool(
+                names
+                & {
+                    "pytest.ini",
+                    "conftest.py",
+                    "pyproject.toml",
+                    "setup.py",
+                    "setup.cfg",
+                    "requirements.txt",
+                }
+            ) or any(_PYTEST_FILE.match(n) for n in names)
+            node_project = "package.json" in names and not python_marker
+            if not node_project and (names & _PYTEST_MARKERS or python_marker):
                 runner = "pytest"
                 command = "python3 -m pytest -q --no-header -p no:cacheprovider --color=no"
             elif "package.json" in names:
@@ -1161,6 +1175,8 @@ class Sandbox:
             passed = True
         elif runner == "pytest" and result.exit_code == 5:
             passed = None  # pytest: no tests collected
+        elif result.exit_code == 127 or "No module named pytest" in result.stderr:
+            passed = None  # the runner itself is missing: says nothing about the patch
         else:
             passed = False
         summary = _last_line(result.stdout) or _last_line(result.stderr)
