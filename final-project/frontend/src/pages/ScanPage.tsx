@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { useParams } from "react-router-dom";
 import type { TargetSummary } from "../api/types";
 import { ActivityLog } from "../components/ActivityLog";
+import { LanguageBadges } from "../components/Badges";
+import { DependencyPanel } from "../components/DependencyPanel";
 import { ExportBar } from "../components/ExportBar";
 import { FindingsList } from "../components/FindingsList";
 import { StageStrip } from "../components/StageStrip";
@@ -55,6 +57,10 @@ export function ScanPage({ scan, targets }: Props) {
         )}
       </div>
 
+      {s && s.languages && s.languages.length > 0 && (
+        <LanguageBadges languages={s.languages} max={12} />
+      )}
+
       {scan.error && (
         <div className="card border-sev-critical/40 text-sm text-sev-critical">{scan.error}</div>
       )}
@@ -74,6 +80,7 @@ export function ScanPage({ scan, targets }: Props) {
             <>
               <ExportBar scan={s} findings={scan.findings} />
               <FindingsList scan={s} findings={scan.findings} />
+              {s.sca && <DependencyPanel sca={s.sca} />}
             </>
           )}
           <ActivityLog events={s.events} live={running} />

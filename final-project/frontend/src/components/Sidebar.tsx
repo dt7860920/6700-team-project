@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 import type { InfoResponse, Me, ScanStatus } from "../api/types";
 import { Logo } from "./Logo";
 
@@ -79,6 +80,7 @@ interface Props {
   activeScanId: string | null;
   onNew: () => void;
   onSelect: (scanId: string) => void;
+  onHistory: () => void;
   authRequired: boolean;
   info: InfoResponse | null;
   me: Me | null;
@@ -91,12 +93,14 @@ export function Sidebar({
   activeScanId,
   onNew,
   onSelect,
+  onHistory,
   authRequired,
   info,
   me,
   onSignIn,
   onSignOut,
 }: Props) {
+  const onHistoryPage = useLocation().pathname === "/history";
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-sand">
       {/* brand */}
@@ -112,9 +116,15 @@ export function Sidebar({
         </div>
       </button>
 
-      <div className="px-3 pb-3">
+      <div className="space-y-1 px-3 pb-3">
         <button className="btn-soft w-full justify-start" onClick={onNew}>
           <span aria-hidden className="text-base leading-none">＋</span> New scan
+        </button>
+        <button
+          className={`btn-soft w-full justify-start ${onHistoryPage ? "bg-claysoft text-claydeep" : ""}`}
+          onClick={onHistory}
+        >
+          <span aria-hidden className="text-base leading-none">☰</span> Scan history
         </button>
       </div>
 

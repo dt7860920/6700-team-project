@@ -9,6 +9,8 @@ import {
   cweUrl,
 } from "../lib/labels";
 
+const RUNGS: Rung[] = [1, 2, 3, 4, 5];
+
 // One severity palette, used by every badge/swatch so colors stay consistent
 // across the UI (issue #44).
 export const SEV_CLASS: Record<Severity, string> = {
@@ -33,6 +35,80 @@ export function SeverityBadge({ severity }: { severity: Severity }) {
     >
       <span className={`h-1.5 w-1.5 rounded-full ${SEV_FILL[severity]}`} aria-hidden />
       {SEVERITY_LABELS[severity]}
+    </span>
+  );
+}
+
+// Detected source languages, as quiet neutral chips. Reused on the scan header and
+// in every history row (issue #35). Empty list renders nothing.
+export function LanguageBadges({
+  languages,
+  max = 6,
+}: {
+  languages: string[] | undefined;
+  max?: number;
+}) {
+  const langs = languages ?? [];
+  if (langs.length === 0) return null;
+  const shown = langs.slice(0, max);
+  const extra = langs.length - shown.length;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {shown.map((l) => (
+        <span key={l} className="badge text-muted" title={`Language detected: ${l}`}>
+          {l}
+        </span>
+      ))}
+      {extra > 0 && (
+        <span className="badge text-faint" title={langs.join(", ")}>
+          +{extra}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// Compact per-rung histogram for a history row: one cell per rung (1-5) with its count,
+// dimmed when a rung is empty. Reuses the rung vocabulary/semantics from the legend —
+// rung 1-2 are model-asserted (amber), rung 3+ are proven (green) — so a row reads the
+// same way a finding card does (issues #62/#63). A completed scan with no findings shows a
+// single calm marker instead of five empty cells.
+export function RungHistogram({
+  byRung,
+  total,
+}: {
+  byRung: Record<number, number> | undefined;
+  total: number;
+}) {
+  const counts = byRung ?? {};
+  const hasAny = RUNGS.some((r) => (counts[r] ?? 0) > 0);
+  if (!hasAny) {
+    return (
+      <span className="font-mono text-xs text-faint" title={`${total} finding(s)`}>
+        {total > 0 ? `${total}` : "—"}
+      </span>
+    );
+  }
+  return (
+    <span className="flex items-center gap-1" aria-label="Findings by rung">
+      {RUNGS.map((r) => {
+        const n = counts[r] ?? 0;
+        const proven = r >= 3;
+        const tone = n === 0
+          ? "border-border bg-sand text-faint"
+          : proven
+            ? "border-ok/40 bg-ok/10 text-ok"
+            : "border-sev-medium/40 bg-sev-medium/10 text-sev-medium";
+        return (
+          <span
+            key={r}
+            className={`inline-flex h-5 min-w-[1.4rem] items-center justify-center rounded-md border px-1 font-mono text-[11px] font-semibold ${tone}`}
+            title={`Rung ${r}/5 — ${RUNG_LABELS[r]}: ${n} finding${n === 1 ? "" : "s"}. ${RUNG_HELP[r]}`}
+          >
+            {n}
+          </span>
+        );
+      })}
     </span>
   );
 }

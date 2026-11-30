@@ -107,7 +107,31 @@ export const cweUrl = (cwe: string): string => {
   return `https://cwe.mitre.org/data/definitions/${num}.html`;
 };
 
+// Authoritative page for a dependency advisory id (SCA panel): CVE -> NVD, GHSA -> GitHub
+// advisories, everything else (OSV-, MAL-, PYSEC-, GO-, …) -> OSV.dev, which aggregates them.
+export const advisoryUrl = (id: string): string => {
+  if (/^CVE-/i.test(id)) return `https://nvd.nist.gov/vuln/detail/${id}`;
+  if (/^GHSA-/i.test(id)) return `https://github.com/advisories/${id}`;
+  return `https://osv.dev/vulnerability/${id}`;
+};
+
+// EPSS at or above this probability marks a dependency finding as a priority ("likely to be
+// exploited in the next 30 days"). Mirrors the KEV/EPSS prioritisation the SCA backend does.
+export const HIGH_EPSS = 0.5;
+
 export const locationOf = (file: string, range: [number, number]): string => {
   const [start, end] = range;
   return start === end ? `${file}:${start}` : `${file}:${start}-${end}`;
 };
+
+// Coarse "3m ago / 2h ago / 5d ago" for list rows (history dashboard). Mirrors the
+// sidebar's own relTime so recents and history read the same.
+export function relativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const m = Math.round(diff / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
