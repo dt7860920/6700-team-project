@@ -126,6 +126,17 @@ function WorkflowNode({ data }: NodeProps) {
       <div className="flex items-center gap-1.5">
         <span className={`h-2 w-2 rounded-full ${DOT[d.state]}`} />
         <span className="text-[13px] font-semibold">{d.label}</span>
+        {/* Name the ambiguous states in words so a dimmed node is not mistaken
+            for completed work (issue #54). */}
+        {(d.state === "skipped" || d.state === "failed") && (
+          <span
+            className={`ml-auto rounded-full px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide ${
+              d.state === "skipped" ? "bg-sand text-faint" : "bg-sev-critical/10 text-sev-critical"
+            }`}
+          >
+            {d.state}
+          </span>
+        )}
       </div>
       {d.sub && (
         <span className="line-clamp-2 font-mono text-xs leading-snug text-faint" title={d.sub}>
