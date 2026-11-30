@@ -160,3 +160,69 @@ def test_summary_counts_only_proven_findings_as_verified() -> None:
         "2 findings (1 verified, 1 unproven)"
     )
     assert AnalysisResult(findings=[f(1, True)]).summary == "1 verified finding"
+
+
+def test_snippet_finding_is_unverified_at_rung_two(
+    analyzer: MockAnalyzer, registry: TargetRegistry
+) -> None:
+    """Issue #122: a pattern match (rung 2) is model-asserted, not proven.
+
+    It must be reported (the UI still shows the flag) but with ``verified=False`` so the
+    UI never shows a false "verified" tick for a line the verifier never reached.
+    """
+    code = 'import os\nos.system("ping " + host)\n'
+    result = analyzer.run("s", registry["snippet"], ScanOptions(snippet=code))
+    assert len(result.findings) == 1  # still reported, not dropped
+    finding = result.findings[0]
+    assert finding.cwe == "CWE-78"
+    assert finding.rung == 2
+    assert finding.verified is False
+    # the closing line is honest about it, too
+    assert result.summary == "1 finding (0 verified, 1 unproven)"
+
+
+def test_unverified_finding_confidence_is_capped(registry: TargetRegistry) -> None:
+    """Issue #30: an unproven finding may not report 1.0; a proven one may be high."""
+    from ono.models import UNVERIFIED_CONFIDENCE_CAP, Finding
+
+    def make(*, verified: bool, confidence: float) -> Finding:
+        return Finding(
+            finding_id="f1",
+            fingerprint="p1",
+            scan_id="s",
+            target_id="t",
+            title="x",
+            cwe="CWE-89",
+            severity="high",
+            file="a.py",
+            line_range=(1, 1),
+            trace=[],
+            confidence=confidence,
+            rung=3 if verified else 2,
+            verified=verified,
+            description="",
+            patch_diff="",
+        )
+
+    unverified = make(verified=False, confidence=1.0)
+    assert unverified.confidence < 1.0
+    assert unverified.confidence == UNVERIFIED_CONFIDENCE_CAP
+    # a value already below the cap is left untouched
+    assert make(verified=False, confidence=0.5).confidence == 0.5
+    # a PROVEN finding keeps its high confidence
+    assert make(verified=True, confidence=0.95).confidence == 0.95
+
+
+def test_min_rung_filter_says_findings_were_hidden(
+    analyzer: MockAnalyzer, registry: TargetRegistry
+) -> None:
+    """Issue #40: a filtered-away result must not read like a clean repo."""
+    # pygoat's canned findings are rung 4 and rung 3; min_rung=5 hides both.
+    result = analyzer.run("s", registry["pygoat"], ScanOptions(min_rung=5))
+    assert result.findings == []
+    assert result.summary == "0 findings at rung >= 5 (2 findings below threshold hidden)"
+
+    # a mix: one finding kept, the lower one hidden.
+    mixed = analyzer.run("s", registry["pygoat"], ScanOptions(min_rung=4))
+    assert len(mixed.findings) == 1
+    assert "1 more finding below rung 4 hidden" in mixed.summary

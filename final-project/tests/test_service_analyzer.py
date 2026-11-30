@@ -8,6 +8,7 @@ cloned). The real-jail variant of this flow is ``tests/test_orchestrator_docker.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from pydantic import SecretStr, ValidationError
 from agentfakes import FakeExecutor, ScriptedModel, action, confirm_args
 from ono import sast
 from ono.agents.definitions import PLANNER
-from ono.agents.model import ModelClient
+from ono.agents.model import ModelClient, ModelError
 from ono.analyzer import ServiceAnalyzer, build_analyzer
 from ono.config import Settings
 from ono.errors import PipelineError
@@ -250,6 +251,57 @@ def test_dismissed_candidates_produce_no_finding(repo: Target, workspace: Path) 
     result = analyzer.run("s", repo, ScanOptions())
     assert result.findings == [] and model.n_calls == 3
     assert result.stages[3].summary == "0 raw finding(s)"
+
+
+def test_transient_candidate_error_keeps_earlier_findings(repo: Target, workspace: Path) -> None:
+    """Issue #118: a transient model error on ONE candidate must not abort the whole scan."""
+    seen: list[tuple[str, int]] = []
+
+    def script(messages: list[dict[str, Any]], tools: Any) -> str:
+        task = messages[1]["content"]
+        match = re.search(r"file: (.+)\n  line: (\d+)\n", task)
+        assert match is not None
+        file, line = match.group(1), int(match.group(2))
+        key = (file, line)
+        if key not in seen:
+            seen.append(key)
+        if seen.index(key) == 1:  # the SECOND distinct candidate hits a transient failure
+            raise ModelError("model connection reset mid-candidate")
+        return _confirm(file, line, "CWE-89")
+
+    analyzer = _analyzer(_settings(workspace, planner_enabled=False), ScriptedModel(script=script))
+    result = analyzer.run("s", repo, ScanOptions())
+
+    # the scan did not abort: candidates before (and after) the failure still produced findings
+    assert len(result.findings) >= 1
+    report = analyzer.last_report
+    assert report is not None
+    states = [o.state for o in report.outcomes]
+    assert "failed" in states  # the transient candidate is recorded, not silently dropped
+    assert "confirmed" in states
+
+
+def test_dismissed_snippet_candidate_is_surfaced_not_reported_clean(
+    snippet: Target, workspace: Path
+) -> None:
+    """Issue #27: a SAST-flagged command injection the model dismisses must not read as clean.
+
+    The analyst verdict is model-dependent (the deterministic confirm path is proven by
+    ``test_snippet_is_written_then_read_through_the_sandbox``). What must be deterministic is
+    that a dismissed candidate is *surfaced* - the scan message distinguishes "analyzed but
+    not confirmed" from a genuinely clean repo.
+    """
+    model = ScriptedModel(
+        [
+            json.dumps({"hypothesis": "shell injection", "source": "host", "sink": "os.system"}),
+            action("dismiss", reason="input is not reachable from any route"),
+        ]
+    )
+    result = _analyzer(_settings(workspace), model, FakeExecutor()).run(
+        "scn_dismiss", snippet, ScanOptions(snippet=SNIPPET)
+    )
+    assert result.findings == []
+    assert result.summary == "0 findings: 1 candidate(s) analyzed, none could be confirmed"
 
 
 def test_max_candidates_bounds_model_calls(repo: Target, workspace: Path) -> None:

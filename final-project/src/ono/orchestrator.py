@@ -37,7 +37,13 @@ from ono.agents.tools import SandboxExecutor, SandboxReader, ToolBox
 from ono.agents.trajectory import Trajectory, TrajectoryWriter
 from ono.config import Settings
 from ono.errors import PipelineError
-from ono.executor.client import ExecutorAuthError, ExecutorError, ExecutorUnavailableError
+from ono.executor.client import (
+    ExecutorAuthError,
+    ExecutorError,
+    ExecutorUnavailableError,
+    SandboxNotFoundError,
+    SandboxNotRunningError,
+)
 from ono.executor.models import ExecutorHealth
 from ono.models import Finding
 from ono.progress import ProgressCallback
@@ -47,7 +53,7 @@ __all__ = ["CandidateOutcome", "DetectionOrchestrator", "DetectionReport", "Exec
 
 log = logging.getLogger(__name__)
 
-CandidateState = Literal["confirmed", "dismissed", "exhausted", "timeout", "skipped"]
+CandidateState = Literal["confirmed", "dismissed", "exhausted", "timeout", "skipped", "failed"]
 
 
 class ExecutorProvider(Protocol):
@@ -183,6 +189,10 @@ class DetectionOrchestrator:
         )
         seen: set[str] = set()
         total = len(queue)
+        # A per-candidate transient model/executor error is tolerated (issue #118); the last
+        # one is kept so a scan where EVERY candidate failed (a systemic outage, not a single
+        # hiccup) can still be surfaced as a failure rather than a misleading "0 findings".
+        last_transient_error: ModelError | ExecutorError | None = None
         report_progress(f"Opening the jailed sandbox for {total} candidate(s)")
         try:
             with self.executor.sandbox(scan_id, workspace) as sandbox:
@@ -200,6 +210,36 @@ class DetectionOrchestrator:
                     except BudgetExhaustedError as exc:
                         report.stopped_early = str(exc)
                         break
+                    except (
+                        ExecutorAuthError,
+                        ExecutorUnavailableError,
+                        SandboxNotFoundError,
+                        SandboxNotRunningError,
+                    ):
+                        # The executor or the whole jail is gone, not a single-candidate
+                        # hiccup: let it abort the scan (handled below). Continuing would only
+                        # fail every remaining candidate the same way.
+                        raise
+                    except (ModelError, ExecutorError) as exc:
+                        # Issue #118: a transient model/executor error on ONE candidate must
+                        # not abort the whole scan and discard the findings already collected.
+                        # Record this candidate as failed and carry on with the queue.
+                        last_transient_error = exc
+                        reason = f"{type(exc).__name__}: {exc}"
+                        log.warning(
+                            "orchestrator[%s]: candidate %d of %d failed transiently - %s",
+                            scan_id,
+                            index,
+                            total,
+                            reason,
+                        )
+                        report.outcomes.append(CandidateOutcome(candidate, "failed", reason))
+                        report.model_calls = budget.used
+                        report_progress(
+                            f"Candidate {index} of {total} failed: "
+                            f"{candidate.file}:{candidate.line} - {reason[:120]}"
+                        )
+                        continue
                     report.outcomes.append(outcome)
                     report.model_calls = budget.used
                     report_progress(
@@ -210,6 +250,17 @@ class DetectionOrchestrator:
                     if outcome.finding is not None and outcome.finding.finding_id not in seen:
                         seen.add(outcome.finding.finding_id)
                         report.findings.append(outcome.finding)
+                if (
+                    last_transient_error is not None
+                    and not report.findings
+                    and bool(report.outcomes)
+                    and all(o.state == "failed" for o in report.outcomes)
+                ):
+                    # Every candidate failed with a transient error and nothing was collected:
+                    # the model or executor is down for the whole scan, not a single-candidate
+                    # hiccup. Surface it (the handlers below name the cause) instead of
+                    # reporting a misleading clean "0 findings".
+                    raise last_transient_error
         except ExecutorAuthError as exc:
             raise PipelineError(f"executor rejected EXECUTOR_TOKEN: {exc}") from exc
         except ExecutorUnavailableError as exc:

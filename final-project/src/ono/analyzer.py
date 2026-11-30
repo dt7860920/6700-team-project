@@ -106,6 +106,11 @@ class AnalysisResult:
     verifier_failed: int = 0
     verifier_skipped: int = 0
     candidate_count: int | None = None
+    # Findings the pipeline produced but hid because their rung is below options.min_rung,
+    # and the threshold that hid them. A silent "0 findings" over a filtered result reads
+    # like a clean repo (issue #40), so the summary must say when results were filtered.
+    hidden_below_rung: int = 0
+    min_rung: int = 1
 
     @property
     def summary(self) -> str:
@@ -120,11 +125,33 @@ class AnalysisResult:
         # "unproven" lines the verify stage had just logged.
         proven = sum(1 for f in self.findings if f.verified)
         noun = f"finding{'s' if n != 1 else ''}"
+        hidden = self.hidden_below_rung
         if n == 0:
+            if hidden > 0:
+                # Issue #40: findings existed but were below the min_rung threshold. Say so,
+                # so the user does not read the empty list as "the code is clean".
+                hidden_noun = f"finding{'s' if hidden != 1 else ''}"
+                return (
+                    f"0 findings at rung >= {self.min_rung} "
+                    f"({hidden} {hidden_noun} below threshold hidden)"
+                )
+            if self.candidate_count:
+                # Issue #27: candidates were analyzed but none could be confirmed. This is
+                # not the same as "no candidates" - surface the work so a dismissed flaw does
+                # not read as a clean repo.
+                return (
+                    f"0 findings: {self.candidate_count} candidate(s) analyzed, "
+                    "none could be confirmed"
+                )
             return "0 findings"
         if proven == n:
-            return f"{n} verified {noun}"
-        return f"{n} {noun} ({proven} verified, {n - proven} unproven)"
+            base = f"{n} verified {noun}"
+        else:
+            base = f"{n} {noun} ({proven} verified, {n - proven} unproven)"
+        if hidden > 0:
+            hidden_noun = f"finding{'s' if hidden != 1 else ''}"
+            base += f"; {hidden} more {hidden_noun} below rung {self.min_rung} hidden"
+        return base
 
 
 _NULL_PROGRESS = NullProgress()
@@ -221,7 +248,9 @@ class BaseAnalyzer(ABC):
             proven = sum(1 for f in verified if f.verified)
             note(f"{proven} of {len(raw)} proven; {len(verified)} kept")
 
-        findings = [f for f in verified if f.rung >= options.min_rung][: options.max_findings]
+        kept_by_rung = [f for f in verified if f.rung >= options.min_rung]
+        hidden_below_rung = len(verified) - len(kept_by_rung)
+        findings = kept_by_rung[: options.max_findings]
         # The graded verifier keeps every finding and records what stopped it, so the
         # metric is read from each finding's verdict, not from how many were dropped:
         # pass = proven; fail = a check failed; skip = the verifier could not attempt it.
@@ -240,6 +269,8 @@ class BaseAnalyzer(ABC):
             verifier_passed=n_passed,
             verifier_failed=n_failed,
             verifier_skipped=n_skipped,
+            hidden_below_rung=hidden_below_rung,
+            min_rung=options.min_rung,
         )
 
     @contextmanager
@@ -427,9 +458,12 @@ class MockAnalyzer(BaseAnalyzer):
     def verify(self, target: Target, findings: list[Finding]) -> list[Finding]:
         # TODO(D3): deterministic checks - line/symbol exists, PoC reaches the
         # sink, patch applies, PoC no longer fires, tests still pass - with a
-        # bounded (settings.max_verifier_retries) self-correction loop. Findings
-        # that never pass are marked unverified and are NOT returned.
-        return [f for f in findings if f.verified]
+        # bounded (settings.max_verifier_retries) self-correction loop.
+        # The mock cannot prove anything, so it keeps every finding with the rung and
+        # `verified` flag it arrived with (like the graded verifier, which never drops a
+        # finding - it only records what stopped it). An unproven rung-2 finding is still
+        # reported, just honestly marked verified=False (issue #122).
+        return findings
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +714,10 @@ def _finding_from_snippet_candidate(scan_id: str, target_id: str, c: Candidate) 
         ],
         confidence=0.6,
         rung=2,  # mock SAST: finding + CWE + suggested patch, no proof yet
-        verified=True,  # the mock verifier only checks the line exists, which it does
+        # Issue #122: a pattern match at rung 2 is model-asserted, NOT proven. `verified`
+        # means the graded verifier reached the sink (rung >= 3); a line that merely exists
+        # is not proof, so the UI must not show "verified" for it.
+        verified=False,
         description=(
             f"Pattern `{c.rule}` matched on line {c.line}. Suggested fix: "
             f"{_SNIPPET_FIXES[c.cwe_hint]}."
