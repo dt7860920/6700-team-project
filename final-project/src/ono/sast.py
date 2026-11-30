@@ -406,6 +406,59 @@ def cap_queue(candidates: Sequence[Candidate], max_candidates: int) -> list[Cand
     return [c for i, c in enumerate(candidates) if i in keep]
 
 
+def diversity_group(file: str, cwe: str) -> tuple[str, str]:
+    """The bucket a candidate competes in for queue slots: ``(CWE class, directory)``.
+
+    A target like DVWA has one vulnerability class (SQL injection, ``mysqli_query``) repeated
+    across dozens of files; left in a flat priority sort the alphabetically-earliest of them
+    fill every slot and crowd out the command-injection / file-inclusion / redirect pages that
+    the cap can no longer reach. Grouping by ``(cwe, directory)`` lets :func:`diversify`
+    round-robin across classes *and* areas so each distinct kind of bug in each distinct area
+    gets a slot before any one of them takes a second.
+    """
+    directory = file.rsplit("/", 1)[0] if "/" in file else ""
+    return (cwe, directory)
+
+
+def diversify(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """Re-order an already priority-sorted queue so a later ``max_candidates`` cut keeps a
+    spread of vulnerability classes and areas instead of many near-duplicate hits from one
+    class in one directory.
+
+    The order is: one *representative* per :func:`diversity_group` bucket first (the bucket's
+    highest-priority sink, buckets in the order their first member appears), then the overflow
+    (every bucket's 2nd+ member) re-sorted by :func:`rank`. Breadth wins the scarce model-call
+    slots, yet within the overflow a real high-severity sink is never demoted below a
+    lower-severity one.
+
+    Audit-class hits (``.audit.`` rules: plain-http, ``debug=True`` and the like - advisories,
+    not injection sinks) are diversified the same way but only *after* every real sink, so a
+    lone audit bucket's representative cannot take a slot from a real sink's overflow member.
+    The result is a permutation - nothing is dropped here; the cap, applied afterwards, bounds
+    the queue.
+    """
+    real = [c for c in candidates if ".audit." not in c.rule]
+    audit = [c for c in candidates if ".audit." in c.rule]
+    return _round_robin(real) + _round_robin(audit)
+
+
+def _round_robin(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """Representatives (one per :func:`diversity_group`, in first-seen order) then the overflow
+    (every bucket's remaining members) re-sorted by :func:`rank`, file, line and CWE."""
+    buckets: dict[tuple[str, str], list[Candidate]] = {}
+    order: list[tuple[str, str]] = []
+    for c in candidates:
+        key = diversity_group(c.file, c.cwe_hint)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(c)
+    reps = [buckets[key][0] for key in order]
+    overflow = [c for key in order for c in buckets[key][1:]]
+    overflow.sort(key=lambda c: (*rank(c), c.file, c.line, c.cwe_hint))
+    return reps + overflow
+
+
 def pattern_rules_for(file: str) -> tuple[PatternRule, ...]:
     """The fallback's pattern table for ``file`` (relative path); empty when none applies."""
     name = file.rsplit("/", 1)[-1]
@@ -940,7 +993,9 @@ def shortlist(
     unique = dedupe(candidates)
     if len(unique) > max_candidates:
         log.info("sast: trimming %d candidate(s) to max_candidates=%d", len(unique), max_candidates)
-        unique = cap_queue(unique, max_candidates)
+        # Round-robin across vulnerability class + area before the cut so one flooding class
+        # (e.g. a SQL sink repeated across many files) cannot evict every other sink class.
+        unique = cap_queue(diversify(unique), max_candidates)
     return Shortlist(
         candidates=unique, engine=engine, note=note, dropped=dropped, degraded=degraded
     )
