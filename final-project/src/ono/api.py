@@ -39,7 +39,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
@@ -60,6 +60,8 @@ from ono.models import (
     HealthResponse,
     InfoResponse,
     Scan,
+    ScanListItem,
+    ScanListResponse,
     ScanRequest,
     ScaRequest,
     SourceCheckRequest,
@@ -77,6 +79,11 @@ from ono.webui import STATIC_DIR, spa_built
 log = logging.getLogger(__name__)
 
 UI_PATH = "/ui"
+
+# GET /scans page size: a generous default with a hard cap so a client cannot ask the store
+# for an unbounded page (issue #114 history view).
+SCAN_LIST_DEFAULT_LIMIT = 50
+SCAN_LIST_MAX_LIMIT = 200
 
 
 def _service(request: Request) -> ScanService:
@@ -294,8 +301,9 @@ def create_app(
     # Software Composition Analysis: check declared dependencies against OSV.dev. Exposed as
     # a standalone route (and the ono.sca.scan_dependencies library entry point) so it is
     # usable without touching the agentic scan pipeline.
-    # TODO(sca): fold this into the scan worker so every /scans run also attaches an `sca`
-    # section to its result once the pipeline integration has been reviewed (see ono/sca/).
+    # Issue #138: the service backend now also folds this into every *repository* scan,
+    # best-effort, so GET /scans/{id} carries an `sca` section (see ServiceAnalyzer.run and
+    # the sca_scan_enabled setting). This standalone route stays for manifest-only checks.
     @app.post(
         "/sca",
         response_model=ScaReport,
@@ -341,6 +349,35 @@ def create_app(
             return await run_in_threadpool(svc.submit_scan, body)
         except SourceCheckError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+
+    @app.get(
+        "/scans",
+        response_model=ScanListResponse,
+        tags=["scans"],
+        dependencies=READ_GUARDS,
+        responses={
+            401: {"model": ErrorResponse, "description": "sign-in or bearer required"},
+        },
+        summary="List scans, newest first (the history view)",
+        description=(
+            "A paginated, newest-first list of scans for a history dashboard: each row carries "
+            "the id, target, status, timestamps, findings count and a per-rung histogram - "
+            "enough to render a row without fetching each scan. `limit` is capped at "
+            f"{SCAN_LIST_MAX_LIMIT}; use `offset` to page."
+        ),
+    )
+    async def list_scans(
+        svc: ServiceDep,
+        limit: Annotated[int, Query(ge=1, le=SCAN_LIST_MAX_LIMIT)] = SCAN_LIST_DEFAULT_LIMIT,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> ScanListResponse:
+        scans = svc.list_scans(limit=limit, offset=offset)
+        return ScanListResponse(
+            scans=[ScanListItem.from_scan(s) for s in scans],
+            total=svc.count_scans(),
+            limit=limit,
+            offset=offset,
+        )
 
     @app.get(
         "/scans/{scan_id}",

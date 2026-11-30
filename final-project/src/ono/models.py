@@ -14,6 +14,8 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ono.sca import ScaReport
+
 Severity = Literal["low", "medium", "high", "critical"]
 ScanStatus = Literal["queued", "running", "done", "failed"]
 StageName = Literal["ingest", "sast", "plan", "analyze", "verify"]
@@ -342,6 +344,13 @@ class Scan(BaseModel):
     target_name: str | None = Field(
         default=None, description="Display name for the selected source."
     )
+    languages: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Languages detected in the scanned source (from the target / threat-map), so the "
+            "UI can show language badges without re-deriving them."
+        ),
+    )
     status: ScanStatus
     model_backend: str
     created_at: datetime
@@ -350,6 +359,23 @@ class Scan(BaseModel):
     )
     completed_at: datetime | None = None
     findings_count: int = Field(ge=0, default=0)
+    findings_by_rung: dict[int, int] = Field(
+        default_factory=dict,
+        description=(
+            "Histogram of kept findings by output rung (1-5), e.g. {2: 3, 4: 1}. Precomputed "
+            "so a history dashboard can render a per-rung bar without fetching each scan's "
+            "findings. Empty while a scan is queued/running or when it has no findings."
+        ),
+    )
+    sca: ScaReport | None = Field(
+        default=None,
+        description=(
+            "Dependency (SCA) report folded into the scan result (issue #138): the OSV.dev "
+            "scan of the cloned repository's declared dependencies. None for snippet scans, "
+            "when SCA is disabled, or until a repo scan completes. Its own `status` field is "
+            "ok | skipped | degraded, so a failed/timed-out SCA never failed the scan."
+        ),
+    )
     pipeline: list[StageResult] = Field(default_factory=list)
     progress: str = Field(
         default="",
@@ -369,6 +395,48 @@ class ScanResponse(Scan):
     """A scan plus its findings inline (the synchronous ``ScanService.run_scan`` result)."""
 
     findings: list[Finding] = Field(default_factory=list)
+
+
+class ScanListItem(BaseModel):
+    """One row of ``GET /scans`` - enough for a history dashboard without fetching each scan.
+
+    A trimmed projection of :class:`Scan`: identity, status, timestamps, the findings count and
+    the precomputed per-rung histogram, plus the detected languages for badges. The heavy fields
+    (events, pipeline, findings, the SCA report) are deliberately omitted - open the scan for those.
+    """
+
+    scan_id: str = Field(examples=["scn_6f1d9c0a2b4e"])
+    target_id: str
+    target_name: str | None = None
+    languages: list[str] = Field(default_factory=list)
+    status: ScanStatus
+    created_at: datetime
+    completed_at: datetime | None = None
+    findings_count: int = Field(ge=0, default=0)
+    findings_by_rung: dict[int, int] = Field(default_factory=dict)
+
+    @classmethod
+    def from_scan(cls, scan: Scan) -> ScanListItem:
+        return cls(
+            scan_id=scan.scan_id,
+            target_id=scan.target_id,
+            target_name=scan.target_name,
+            languages=scan.languages,
+            status=scan.status,
+            created_at=scan.created_at,
+            completed_at=scan.completed_at,
+            findings_count=scan.findings_count,
+            findings_by_rung=scan.findings_by_rung,
+        )
+
+
+class ScanListResponse(BaseModel):
+    """A page of scans, newest first, as returned by ``GET /scans`` (issue #114 history)."""
+
+    scans: list[ScanListItem]
+    total: int = Field(ge=0, description="Total scans the store holds (across all pages).")
+    limit: int = Field(ge=1, description="Page size that was applied (capped server-side).")
+    offset: int = Field(ge=0, description="Number of scans skipped before this page.")
 
 
 # ---------------------------------------------------------------------------

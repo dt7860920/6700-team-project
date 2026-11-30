@@ -360,6 +360,18 @@ def test_read_endpoints_are_gated_when_auth_required() -> None:
             assert c.get(path, headers=auth).status_code == 404, path
 
 
+def test_scan_list_is_gated_when_auth_required() -> None:
+    # Issue #114: the history list (GET /scans) is behind the same read gate as the other reads.
+    with make_client(auth_settings(), FakeGitHub()) as c:
+        r = c.get("/scans")
+        assert r.status_code == 401
+        assert r.headers["www-authenticate"] == "Bearer"
+        # A valid credential opens the gate; an empty store is then a normal 200 empty page.
+        ok = c.get("/scans", headers={"Authorization": f"Bearer {API_TOKEN}"})
+        assert ok.status_code == 200
+        assert ok.json() == {"scans": [], "total": 0, "limit": 50, "offset": 0}
+
+
 def test_authenticated_caller_can_read_scan_results_but_anonymous_cannot() -> None:
     with make_client(auth_settings(), FakeGitHub()) as c:
         auth = {"Authorization": f"Bearer {API_TOKEN}"}

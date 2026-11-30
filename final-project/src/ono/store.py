@@ -34,6 +34,8 @@ class ScanStore(Protocol):
     def get_scan(self, scan_id: str) -> Scan | None: ...
     def get_findings(self, scan_id: str) -> list[Finding] | None: ...
     def get_finding(self, finding_id: str) -> Finding | None: ...
+    def list_scans(self, limit: int, offset: int) -> list[Scan]: ...
+    def count_scans(self) -> int: ...
 
 
 class InMemoryScanStore:
@@ -123,6 +125,16 @@ class InMemoryScanStore:
     def get_finding(self, finding_id: str) -> Finding | None:
         with self._lock:
             return self._findings.get(finding_id)
+
+    def list_scans(self, limit: int, offset: int) -> list[Scan]:
+        """Newest-first page of scans (ordered by ``created_at`` descending)."""
+        with self._lock:
+            ordered = sorted(self._scans.values(), key=lambda s: s.created_at, reverse=True)
+        return ordered[offset : offset + limit]
+
+    def count_scans(self) -> int:
+        with self._lock:
+            return len(self._scans)
 
 
 class SqliteScanStore:
@@ -219,3 +231,17 @@ class SqliteScanStore:
                 "SELECT data FROM findings WHERE finding_id = ?", (finding_id,)
             ).fetchone()
         return Finding.model_validate_json(row["data"]) if row is not None else None
+
+    def list_scans(self, limit: int, offset: int) -> list[Scan]:
+        """Newest-first page of scans (the ``created_at`` column drives the order)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT data FROM scans ORDER BY created_at DESC, scan_id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return [Scan.model_validate_json(r["data"]) for r in rows]
+
+    def count_scans(self) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS n FROM scans").fetchone()
+        return int(row["n"])

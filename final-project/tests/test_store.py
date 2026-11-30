@@ -7,10 +7,11 @@ keeps everything (tested in ``test_learning``) and is deliberately untouched her
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from itertools import count
 
 from ono.models import Finding, Scan, TraceStep, finding_id_for, fingerprint_for, utcnow
-from ono.store import InMemoryScanStore
+from ono.store import InMemoryScanStore, SqliteScanStore
 
 
 def _scan(scan_id: str) -> Scan:
@@ -88,3 +89,61 @@ def test_ttl_evicts_scans_older_than_the_window() -> None:
     store.put_scan(_scan("mid"), [])  # t=20 -> "old" (age 20 > 15) evicted on this write
     assert store.get_scan("old") is None
     assert store.get_scan("mid") is not None
+
+
+# ---------------------------------------------------------------------------
+# list_scans: newest-first pagination for the history view (issue #114)
+# ---------------------------------------------------------------------------
+
+
+def _scan_at(scan_id: str, created: datetime) -> Scan:
+    return _scan(scan_id).model_copy(update={"created_at": created})
+
+
+def test_list_scans_is_newest_first() -> None:
+    store = InMemoryScanStore()
+    base = utcnow()
+    # Insert out of chronological order; list must still return newest created_at first.
+    store.put_scan(_scan_at("mid", base + timedelta(seconds=10)), [])
+    store.put_scan(_scan_at("old", base), [])
+    store.put_scan(_scan_at("new", base + timedelta(seconds=20)), [])
+    assert [s.scan_id for s in store.list_scans(limit=10, offset=0)] == ["new", "mid", "old"]
+    assert store.count_scans() == 3
+
+
+def test_list_scans_limit_and_offset_page_through() -> None:
+    store = InMemoryScanStore()
+    base = utcnow()
+    for i in range(5):  # scn_0 oldest ... scn_4 newest
+        store.put_scan(_scan_at(f"scn_{i}", base + timedelta(seconds=i)), [])
+    assert [s.scan_id for s in store.list_scans(limit=2, offset=0)] == ["scn_4", "scn_3"]
+    assert [s.scan_id for s in store.list_scans(limit=2, offset=2)] == ["scn_2", "scn_1"]
+    assert [s.scan_id for s in store.list_scans(limit=2, offset=4)] == ["scn_0"]
+    assert store.list_scans(limit=2, offset=10) == []  # past the end
+    assert store.count_scans() == 5
+
+
+def test_list_scans_carries_the_rung_histogram() -> None:
+    store = InMemoryScanStore()
+    scan = _scan("scn_h").model_copy(update={"findings_by_rung": {2: 3, 4: 1}})
+    store.put_scan(scan, [])
+    (row,) = store.list_scans(limit=10, offset=0)
+    assert row.findings_by_rung == {2: 3, 4: 1}
+
+
+def test_sqlite_list_scans_is_newest_first_and_pages() -> None:
+    store = SqliteScanStore(":memory:")
+    base = utcnow()
+    for i in range(3):  # scn_0 oldest ... scn_2 newest
+        store.put_scan(
+            _scan_at(f"scn_{i}", base + timedelta(seconds=i)).model_copy(
+                update={"findings_by_rung": {3: i}}
+            ),
+            [],
+        )
+    assert [s.scan_id for s in store.list_scans(limit=10, offset=0)] == ["scn_2", "scn_1", "scn_0"]
+    assert [s.scan_id for s in store.list_scans(limit=1, offset=1)] == ["scn_1"]
+    assert store.count_scans() == 3
+    # the histogram survives the JSON round-trip through sqlite (keys become ints again)
+    assert store.list_scans(limit=1, offset=0)[0].findings_by_rung == {3: 2}
+    store.close()
