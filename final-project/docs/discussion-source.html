@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  @page { size: letter; margin: 1in; }
+  html { font-family: "Times New Roman", Times, serif; font-size: 12pt; }
+  body { margin: 0; line-height: 1.0; color: #000; }
+  h1 { font-size: 15pt; margin: 0 0 2pt 0; text-align: center; }
+  .sub { text-align: center; font-size: 11pt; margin: 0 0 3pt 0; }
+  .team { text-align: center; font-size: 11pt; margin: 0 0 10pt 0; }
+  h2 { font-size: 12pt; margin: 10pt 0 2pt 0; }
+  p { margin: 0 0 6pt 0; text-align: justify; }
+  ul { margin: 2pt 0 6pt 0; padding-left: 20pt; }
+  li { margin-bottom: 2pt; text-align: justify; }
+  .refs p { font-size: 10.5pt; margin-bottom: 2pt; }
+  b { font-weight: bold; }
+  code { font-family: "Courier New", monospace; font-size: 10.5pt; }
+</style>
+</head>
+<body>
+
+<h1>Operation: Negative One — Proving Software Vulnerabilities Are Real</h1>
+<p class="sub">DSAN 6700: Deploying Machine Learning Applications to Customers · Georgetown University</p>
+<p class="team">Sazan Khalid · Kenedy Ducheine · Junyi Tang · Jeffrey Pinarchick</p>
+
+<h2>1. The user and the problem</h2>
+<p>Our user is the engineer or security reviewer responsible for code that ships faster than anyone can read it. AI now writes a large and growing share of production code, and automated security tooling has not kept pace. Classic static analysis (SAST) flags anything that <i>resembles</i> a dangerous pattern, so it buries teams in alerts — most of which are dead code, unreachable paths, or sanitized inputs. The predictable result is alert fatigue: reviewers stop trusting the scanner and ship anyway. The problem we set out to solve is therefore not "find more issues" but "tell me which issues are <i>real</i>." Operation: Negative One (ONO) accepts an arbitrary repository — "bring your own codebase" — and returns only findings it can <b>prove</b> are exploitable, each with a working exploit and a fix it re-ran to confirm. The guiding rule throughout is "no answer keys": the component that writes an exploit is never shown where the vulnerability is, so a success cannot be faked.</p>
+
+<h2>2. Architecture</h2>
+<p>ONO is an agentic pipeline with five stages. <b>Ingest</b> clones the target and detects its languages. <b>SAST</b> runs Semgrep to produce a candidate list. <b>Threat-map</b> uses tree-sitter to build taint paths from untrusted sources to dangerous sinks — deterministic code, no model call. <b>Analyze</b> is where two LLM agents (a planner and an analyst, in a ReAct loop) reason about each surviving candidate and draft an exploit. <b>Verify</b> hands that exploit to a prover/fixer pair and runs it against a sink <i>oracle</i> inside a hardened sandbox; a finding is only labeled <b>verified</b> when the exploit's execution actually reaches the flagged line on the call stack. The design deliberately front-loads cheap, deterministic code (Semgrep, tree-sitter) so the expensive LLM agents only reason about a short list of plausible candidates rather than the whole repository.</p>
+<p>Because proving a vulnerability means <i>executing attacker-supplied code</i>, containment is a first-class concern. The jail runs with <code>network_mode=none</code>, all Linux capabilities dropped, a read-only root filesystem, non-root split UIDs, and a seccomp profile; the exploit can run but cannot reach the network or escape. Dependencies are provisioned per scan in a separate, briefly network-enabled builder container that is then torn down. The deployed service is a containerized microservice stack: Caddy terminates TLS at the instance's name, FastAPI serves a React single-page frontend, a docker-socket-proxy brokers every container the app spawns, and SQLite persists scans. The model is a self-hosted Qwen2.5-Coder-14B running on our Jetstream2 A100, reached through an OpenAI-compatible interface configured entirely from settings — swapping the model is a change to <code>.env</code> and a restart. A supply-chain stage cross-checks every dependency against the OSV.dev feed for known CVEs and for packages flagged outright malicious, prioritized by KEV and EPSS so we rank by real-world exploitation rather than raw severity.</p>
+
+<h2>3. Baseline, improvements, and measurement</h2>
+<p>Our honesty model is an <b>output-strength ladder</b>: rung 1 "flagged," rung 2 "+CWE and patch," rung 3 "reachability proven," rung 4 "fix proven," rung 5 "detection rule." Nothing below rung 3 is ever called verified. We measure against a curated <code>ground_truth.yaml</code> for several intentionally-vulnerable apps (PyGoat, NodeGoat, DVWA, dvna, dvpwa), reporting two numbers: <b>detection recall</b> (did we flag the known-vulnerable line?) and <b>verification recall</b> (did we prove it?). The scorer reads ground truth offline only, so it can never leak the answer to the prover.</p>
+<p>Our baseline was humbling: the verifier proved vulnerabilities in toy single-file snippets but proved <b>0%</b> on real applications. Detection recall was healthy — we flagged the right lines — but almost nothing reached rung 3. After the fix described in §4, verification recall on the live deployment <b>tripled from roughly 3% to 10%</b>, and PyGoat went from <b>0 to 4</b> proven vulnerabilities (SQL injection, command injection, and insecure deserialization), each with zero false positives because every one carries a live exploit. On the supply-chain side the same scan surfaced 131 known CVEs in NodeGoat's dependency tree and one package flagged as malicious — in a real repository, live. We hold detection recall high and the flagged-to-proven funnel deliberately strict; 10% verified is small in absolute terms, but each of those is a genuine, exploited bug, which is the number a security team can actually act on.</p>
+
+<h2>4. Homework 3 feedback and our responses</h2>
+<p>Our testers' most valuable findings were about <i>trust</i>, not crashes. Three examples: (a) the analyzer could report a finding as "verified" without an exploit ever running — we gated the verified label on the oracle and capped the confidence of any unproven finding at 0.8; (b) every finding displayed 100% confidence — we recalibrated confidence to track the rung actually reached; (c) the UI rendered proven and merely-asserted findings identically — we added explicit badges, a legend, and grouped findings by rung so a reader can see at a glance what is proven. Other issues drove language-coverage and model-availability UX fixes. Every tester issue (#27–#128) now has a logged disposition — a fix linked to a pull request, or a reasoned decision not to fix — recorded in <code>docs/hw3-responses.md</code>.</p>
+
+<h2>5. A story of careful decision-making</h2>
+<p>The defining decision of the project came at that 0%-on-real-apps moment. The tempting move was to blame the model and reach for a bigger one. Instead we read the sandbox logs and found that nearly every exploit died on the same line — <code>import flask</code> — not in our analysis, but at startup, because the network-less jail had no dependencies installed. The bottleneck was not the model's reasoning; it was the <i>environment</i> the model's output ran in. We built a per-scan dependency-provisioning phase (a hardened, briefly-networked builder that installs the target's requirements, era-correct to the project's own pins, then hands a populated, sealed image to the jail). With no change to the model, verification recall tripled. The lesson is the thesis of this course and of our project: deploying ML to real users is far less about the smartest model than about the harness and system around it — the context it can see, the environment its outputs run in, and the discipline to measure before assuming. We also confirmed the untrusted-content boundary as a team: the only code ONO executes is inside the no-network jail, and the model that reads a user's repository has no outbound path, so a malicious repo cannot exfiltrate anything.</p>
+
+<div class="refs">
+<h2>References</h2>
+<p>OSV.dev — Open Source Vulnerabilities database. https://osv.dev</p>
+<p>CISA Known Exploited Vulnerabilities (KEV) Catalog; FIRST Exploit Prediction Scoring System (EPSS).</p>
+<p>Semgrep static analysis; tree-sitter incremental parsing; OWASP intentionally-vulnerable apps (PyGoat, NodeGoat, DVWA).</p>
+</div>
+
+</body>
+</html>
