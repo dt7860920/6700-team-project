@@ -1,13 +1,19 @@
-import { useCallback, useRef, useState } from "react";
 import type { InfoResponse, SourceCheck, TargetSummary } from "../api/types";
 import { Logo } from "./Logo";
 
+// The one scan-entry surface has two modes, chosen from the Source dropdown.
+// They map 1:1 onto what POST /scans accepts:
+//   example → { target_id }                    (an allowlisted demo target)
+//   git     → { repo_url, authorized_to_scan }  (a public GitHub repo)
+// The backend has no codebase-upload endpoint, so there is no upload mode.
+export type ScanMode = "example" | "git";
+
 interface Props {
+  mode: ScanMode;
+  onMode: (mode: ScanMode) => void;
   targets: TargetSummary[];
   selected: string | null;
   onSelect: (id: string) => void;
-  snippet: string;
-  onSnippet: (code: string) => void;
   repoUrl: string;
   onRepoUrl: (value: string) => void;
   repoCheck: SourceCheck | null;
@@ -21,14 +27,17 @@ interface Props {
   info: InfoResponse | null;
 }
 
-const MAX_SNIPPET = 20_000; // matches ScanOptions.snippet max_length
+const MODES: { id: ScanMode; label: string }[] = [
+  { id: "example", label: "Example target" },
+  { id: "git", label: "Git repository URL" },
+];
 
 export function Composer({
+  mode,
+  onMode,
   targets,
   selected,
   onSelect,
-  snippet,
-  onSnippet,
   repoUrl,
   onRepoUrl,
   repoCheck,
@@ -41,60 +50,20 @@ export function Composer({
   busy,
   info,
 }: Props) {
-  const [dragging, setDragging] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const current = targets.find((t) => t.target_id === selected) ?? null;
-  const isSnippet = current?.target_id === "snippet";
-  const isPublicRepo = selected === "public-github";
+  // Example targets only — any "snippet" pseudo-target the backend lists is not a scannable demo.
+  const exampleTargets = targets.filter((t) => t.target_id !== "snippet");
+  const current = exampleTargets.find((t) => t.target_id === selected) ?? null;
   const repoScanningAvailable = info?.model_backend === "service";
-  const firstDemo = targets.find((t) => t.target_id === "pygoat") ?? targets[0];
 
-  const readFile = useCallback(
-    (file: File) => {
-      if (!file.name.toLowerCase().endsWith(".py")) {
-        setFileError("Only Python source files can be attached as a snippet.");
-        return;
-      }
-      if (file.size > MAX_SNIPPET) {
-        setFileError("Python snippet files must be 20 KB or smaller.");
-        return;
-      }
-      setFileError(null);
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = String(reader.result);
-        if (text.length > MAX_SNIPPET) {
-          setFileError("Python snippet files must be 20,000 characters or fewer.");
-          return;
-        }
-        onSelect("snippet");
-        onSnippet(text);
-      };
-      reader.onerror = () => setFileError("Could not read that Python file.");
-      reader.readAsText(file);
-    },
-    [onSelect, onSnippet],
-  );
-
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    if (isPublicRepo) return;
-    const file = e.dataTransfer.files?.[0];
-    if (file) readFile(file);
-  };
-
-  const canAnalyze = !busy && !!selected && (
-    isPublicRepo
-      ? repoScanningAvailable && !!repoCheck?.scan_ready && authorizedToScan
-      : !isSnippet || snippet.trim().length > 0
-  );
+  const canAnalyze =
+    !busy &&
+    (mode === "example"
+      ? !!current
+      : repoScanningAvailable && !!repoCheck?.scan_ready && authorizedToScan);
 
   return (
     <div className="mx-auto w-full max-w-2xl">
-      {/* greeting — describes what this deployment actually does, so the header
-          never promises a capability the cards say is off (issue #58). */}
+      {/* greeting — describes what this deployment actually does. */}
       <div className="mb-5 text-center">
         <div className="mb-2 flex items-center justify-center gap-3">
           <Logo size={26} className="text-clay" />
@@ -106,137 +75,159 @@ export function Composer({
         </p>
       </div>
 
-      {/* input box */}
-      <div
-        className={`rounded-[22px] border bg-card shadow-card transition ${
-          dragging ? "border-clay ring-2 ring-clay/30" : "border-border"
-        }`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (!isPublicRepo) setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={onDrop}
-      >
-        {isPublicRepo ? (
-          <div className="space-y-3 px-5 py-5">
-            <div>
-              <label htmlFor="public-repo-url" className="mb-1 block text-sm font-medium text-ink">
-                Public GitHub repository URL
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  id="public-repo-url"
-                  type="url"
-                  className="min-w-[220px] flex-1 rounded-lg border border-border bg-white px-3 py-2 text-sm text-ink focus:border-clay focus:outline-none"
-                  placeholder="https://github.com/owner/repository"
-                  value={repoUrl}
-                  onChange={(e) => onRepoUrl(e.target.value)}
-                  disabled={busy}
-                />
-                <button
-                  type="button"
-                  className="btn-ghost px-4"
-                  onClick={onCheckSource}
-                  disabled={busy || repoChecking || !repoUrl.trim()}
-                >
-                  {repoChecking ? "Checking…" : "Check source"}
-                </button>
-              </div>
-              <p className="mt-1 text-xs text-muted">
-                Public GitHub repositories only. No account connection or private-repo access.
-              </p>
-            </div>
-            {repoCheckError && (
-              <p role="alert" className="text-sm text-sev-critical">{repoCheckError}</p>
-            )}
-            {repoCheck && (
-              <div className="rounded-xl border border-border bg-sand/50 p-3 text-sm">
-                <p className="font-medium text-ink">
-                  {repoCheck.scan_ready ? "Source checked" : "No supported code language detected"}
-                  {" · "}{repoCheck.repository}
-                </p>
-                <p className="mt-1 text-muted">
-                  Default branch: <code>{repoCheck.default_branch}</code> · GitHub size: {repoCheck.size_mb} MB
-                </p>
-                <p className="mt-1 text-muted">
-                  Detected languages: {repoCheck.languages.join(", ") || "none"}
-                </p>
-                <p className="mt-1 text-muted">
-                  GitHub language totals are hints; eligibility can vary by file.
-                </p>
-                {repoCheck.unsupported_languages.length > 0 && (
-                  <p className="mt-1 text-amber-800">
-                    May not be analyzed: {repoCheck.unsupported_languages.join(", ")}
-                  </p>
-                )}
-                <p className="mt-1 text-muted">{repoCheck.message}</p>
-              </div>
-            )}
-            <label className="flex items-start gap-2 text-sm text-body">
-              <input
-                type="checkbox"
-                className="mt-1 accent-clay"
-                checked={authorizedToScan}
-                onChange={(e) => onAuthorizedToScan(e.target.checked)}
-                disabled={busy || !repoScanningAvailable || !repoCheck?.scan_ready}
-              />
-              <span>I’m authorized to scan this public repository and understand its source is processed by the configured analysis service.</span>
-            </label>
-            <p className="border-t border-border pt-2 text-xs text-muted">
-              Repository files are cloned with server-side time and size limits. ONO analyzes supported source files; it does not run repository code. With the real service backend, the Docker sandbox is checked before cloning. No file or archive uploads are accepted in this mode.
-            </p>
-            {!repoScanningAvailable && (
-              <p role="status" className="text-sm text-amber-800">
-                Repository scanning requires the real service backend. Mock mode only returns demo results.
-              </p>
-            )}
-          </div>
-        ) : isSnippet ? (
-          <textarea
-            className="h-32 w-full resize-none rounded-t-[22px] bg-transparent px-5 pt-4 font-mono text-[13px] text-ink placeholder:text-faint focus:outline-none"
-            placeholder="Paste Python code to analyze…"
-            value={snippet}
-            onChange={(e) => onSnippet(e.target.value.slice(0, MAX_SNIPPET))}
+      {/* One card, one primary action. The Source dropdown picks what to scan;
+          the body below changes with it. */}
+      <div className="rounded-[22px] border border-border bg-card shadow-card">
+        {/* source selector */}
+        <div className="flex items-center gap-3 rounded-t-[22px] border-b border-border bg-sand/60 px-5 py-3">
+          <label htmlFor="scan-source" className="text-sm font-medium text-muted">
+            Source
+          </label>
+          <select
+            id="scan-source"
+            aria-label="Scan source"
+            value={mode}
+            onChange={(e) => onMode(e.target.value as ScanMode)}
             disabled={busy}
-          />
-        ) : (
-          <div className="flex h-32 items-center px-5 pt-4 text-[15px] text-muted">
-            {current ? (
-              <span>
-                {dragging ? "Drop a code file to analyze…" : current.description}
-              </span>
-            ) : (
-              <span className="text-faint">Pick a target below, or choose “snippet” to paste code.</span>
-            )}
-          </div>
-        )}
+            className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-sm font-medium text-ink transition disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {MODES.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
-        {isSnippet && (
-          <p className="px-5 pb-2 text-xs text-muted">
-            Python snippets only · 20,000 characters max · attached files must be .py and 20 KB or smaller.
-          </p>
-        )}
+        {/* body */}
+        <div className="px-5 py-5">
+          {mode === "example" && (
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="example-target" className="mb-1 block text-sm font-medium text-ink">
+                  Example target
+                </label>
+                <select
+                  id="example-target"
+                  className="w-full rounded-lg border border-border bg-white px-3 py-2 text-sm font-medium text-ink focus:border-clay focus:outline-none"
+                  value={current?.target_id ?? ""}
+                  onChange={(e) => onSelect(e.target.value)}
+                  disabled={busy || exampleTargets.length === 0}
+                >
+                  <option value="" disabled>
+                    Choose a target…
+                  </option>
+                  {exampleTargets.map((t) => (
+                    <option key={t.target_id} value={t.target_id}>
+                      {t.name} · {t.kind}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {current ? (
+                <div className="rounded-xl border border-border bg-sand/50 p-3 text-sm">
+                  <p className="text-muted">{current.description}</p>
+                  <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-faint">
+                    <span>Languages: {current.languages.join(", ") || "—"}</span>
+                    {current.source && current.source !== "inline" && (
+                      <a
+                        href={current.source}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-claydeep hover:underline"
+                      >
+                        source ↗
+                      </a>
+                    )}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-sm text-faint">
+                  Pick a pre-loaded target to scan. These run in the egress-blocked sandbox.
+                </p>
+              )}
+            </div>
+          )}
 
-        {/* footer row */}
-        <div className="flex items-center justify-between gap-2 px-3 pb-3 pt-1">
-          <div className="flex items-center gap-1">
-            {!isPublicRepo && <button
-              type="button"
-              className="flex h-9 w-9 items-center justify-center rounded-full text-xl text-muted transition hover:bg-sand hover:text-ink"
-              onClick={() => fileRef.current?.click()}
-              disabled={busy}
-              title="Attach a Python snippet file, up to 20 KB"
-              aria-label="Attach a Python snippet file, up to 20 KB"
-            >
-              ＋
-            </button>}
-            {isSnippet && (
-              <span className="font-mono text-xs text-faint">
-                {snippet.length.toLocaleString()} / {MAX_SNIPPET.toLocaleString()}
-              </span>
-            )}
-          </div>
+          {mode === "git" && (
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="public-repo-url" className="mb-1 block text-sm font-medium text-ink">
+                  Public GitHub repository URL
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    id="public-repo-url"
+                    type="url"
+                    className="min-w-[220px] flex-1 rounded-lg border border-border bg-white px-3 py-2 text-sm text-ink focus:border-clay focus:outline-none"
+                    placeholder="https://github.com/owner/repository"
+                    value={repoUrl}
+                    onChange={(e) => onRepoUrl(e.target.value)}
+                    disabled={busy}
+                  />
+                  <button
+                    type="button"
+                    className="btn-ghost px-4"
+                    onClick={onCheckSource}
+                    disabled={busy || repoChecking || !repoUrl.trim()}
+                  >
+                    {repoChecking ? "Checking…" : "Check source"}
+                  </button>
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  Public GitHub repositories only. No account connection or private-repo access.
+                </p>
+              </div>
+              {repoCheckError && (
+                <p role="alert" className="text-sm text-sev-critical">{repoCheckError}</p>
+              )}
+              {repoCheck && (
+                <div className="rounded-xl border border-border bg-sand/50 p-3 text-sm">
+                  <p className="font-medium text-ink">
+                    {repoCheck.scan_ready ? "Source checked" : "No supported code language detected"}
+                    {" · "}{repoCheck.repository}
+                  </p>
+                  <p className="mt-1 text-muted">
+                    Default branch: <code>{repoCheck.default_branch}</code> · GitHub size: {repoCheck.size_mb} MB
+                  </p>
+                  <p className="mt-1 text-muted">
+                    Detected languages: {repoCheck.languages.join(", ") || "none"}
+                  </p>
+                  <p className="mt-1 text-muted">
+                    GitHub language totals are hints; eligibility can vary by file.
+                  </p>
+                  {repoCheck.unsupported_languages.length > 0 && (
+                    <p className="mt-1 text-amber-800">
+                      May not be analyzed: {repoCheck.unsupported_languages.join(", ")}
+                    </p>
+                  )}
+                  <p className="mt-1 text-muted">{repoCheck.message}</p>
+                </div>
+              )}
+              <label className="flex items-start gap-2 text-sm text-body">
+                <input
+                  type="checkbox"
+                  className="mt-1 accent-clay"
+                  checked={authorizedToScan}
+                  onChange={(e) => onAuthorizedToScan(e.target.checked)}
+                  disabled={busy || !repoScanningAvailable || !repoCheck?.scan_ready}
+                />
+                <span>I’m authorized to scan this public repository and understand its source is processed by the configured analysis service.</span>
+              </label>
+              <p className="border-t border-border pt-2 text-xs text-muted">
+                Repository files are cloned with server-side time and size limits. ONO analyzes supported source files; it does not run repository code. With the real service backend, the Docker sandbox is checked before cloning. No file or archive uploads are accepted.
+              </p>
+              {!repoScanningAvailable && (
+                <p role="status" className="text-sm text-amber-800">
+                  Repository scanning requires the real service backend. Mock mode only returns demo results.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* footer row — one primary action */}
+        <div className="flex items-center justify-end border-t border-border px-3 py-3">
           <button className="btn-primary px-5" onClick={onAnalyze} disabled={!canAnalyze}>
             {busy ? (
               <>
@@ -251,78 +242,16 @@ export function Composer({
           </button>
         </div>
       </div>
-      {fileError && !isPublicRepo && (
-        <p role="alert" className="mt-2 px-2 text-sm text-sev-critical">{fileError}</p>
+
+      {/* subtle, clearly-labeled model indicator — pulled from /info, not hardcoded */}
+      {info && (
+        <p className="mt-3 text-center text-xs text-faint">
+          Model:{" "}
+          <span className="font-mono text-muted">{info.model_name}</span>
+          <span className="mx-1 text-border2">·</span>
+          <span className="font-mono">{info.model_backend} backend</span>
+        </p>
       )}
-
-      {/* controls row (target · source · model) */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 text-[13px]">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className={isPublicRepo ? "btn-ghost" : "btn-soft"}
-            aria-pressed={!isPublicRepo}
-            onClick={() => onSelect(isPublicRepo ? firstDemo?.target_id ?? "" : selected ?? "")}
-            disabled={busy || !firstDemo}
-          >
-            Demo target
-          </button>
-          <button
-            type="button"
-            className={isPublicRepo ? "btn-soft" : "btn-ghost"}
-            aria-pressed={isPublicRepo}
-            onClick={() => onSelect("public-github")}
-            disabled={busy}
-          >
-            Public GitHub repo
-          </button>
-          {!isPublicRepo && (
-            <select
-              className="rounded-lg border border-transparent bg-transparent py-1 pl-1 pr-2 font-medium text-body hover:border-border focus:border-clay focus:outline-none"
-              value={selected ?? ""}
-              onChange={(e) => onSelect(e.target.value)}
-              disabled={busy}
-              aria-label="Choose a demo target"
-            >
-              <option value="" disabled>
-                Choose a target…
-              </option>
-              {targets.map((t) => (
-                <option key={t.target_id} value={t.target_id}>
-                  {t.name} · {t.kind}
-                </option>
-              ))}
-            </select>
-          )}
-          {current?.source && (
-            <a
-              href={current.source}
-              target="_blank"
-              rel="noreferrer"
-              className="text-claydeep hover:underline"
-            >
-              source ↗
-            </a>
-          )}
-        </div>
-        {info && (
-          <span className="font-mono text-xs text-faint">
-            {info.model_name} · {info.model_backend}
-          </span>
-        )}
-      </div>
-
-      {!isPublicRepo && <input
-        ref={fileRef}
-        type="file"
-        accept=".py,text/x-python"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) readFile(file);
-          e.target.value = "";
-        }}
-      />}
     </div>
   );
 }
