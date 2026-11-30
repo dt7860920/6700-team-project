@@ -357,8 +357,9 @@ def create_app(
         return RedirectResponse(url=UI_PATH if ui_mounted else "/docs")
 
     if ui_backend == "spa":
-        # Serve the built React SPA. html=True makes it return index.html for
-        # unknown sub-paths, so client-side routing and deep links work.
+        # Serve the built React SPA. Client-side routing uses HashRouter (routes
+        # live in the URL fragment, which the server never sees), not server-side
+        # rewrites, so deep links and refreshes work against this static mount.
         app.mount(UI_PATH, StaticFiles(directory=STATIC_DIR, html=True), name="ui")
     elif ui_backend == "gradio":
         import gradio as gr  # lazy: only needed for the legacy UI

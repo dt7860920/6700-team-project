@@ -61,8 +61,9 @@ mock backend, with no model or Docker needed.
 ```bash
 git clone https://github.com/dt7860920/6700-team-project.git
 cd 6700-team-project/final-project
-uv sync --extra dev
+uv sync --frozen
 cp .env.example.local .env
+cd frontend && npm ci && npm run build && cd ..   # builds the React UI served at /ui
 uv run ono
 ```
 
@@ -120,9 +121,10 @@ make check      # ruff, mypy, and pytest
 make smoke-ci   # golden-path smoke test on the mock backend
 ```
 
-Run these by hand before opening a pull request. The repo's CI doesn't cover
-`final-project/` yet, because GitHub only runs workflows from `.github/workflows/` at
-the repo root. Sandbox stress tests are skipped when no Docker daemon is reachable.
+Run these by hand before opening a pull request. The repo's CI
+(`.github/workflows/ci.yml` at the repo root, since GitHub only runs workflows from
+there) runs the same checks in `final-project/` via its `ono-*` jobs. Sandbox stress
+tests are skipped when no Docker daemon is reachable.
 
 ## Guardrails
 
