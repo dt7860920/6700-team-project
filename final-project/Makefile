@@ -1,4 +1,4 @@
-.PHONY: install dev executor lint format typecheck test test-docker check smoke-ci smoke-live docker-build docker-run compose-up compose-down compose-up-tls compose-down-tls compose-up-proxied compose-down-proxied observability-up observability-down
+.PHONY: install dev executor lint format typecheck test test-docker check smoke-ci smoke-live docker-build docker-run compose-up compose-down compose-up-tls compose-down-tls compose-up-proxied compose-down-proxied observability-up observability-down deploy backup restore
 
 install:          ## Install runtime + dev dependencies
 	uv sync --frozen
@@ -62,3 +62,12 @@ observability-up:   ## The stack plus Prometheus + Grafana (loopback-only UIs; s
 
 observability-down:
 	docker compose --profile observability down
+
+deploy:           ## Deploy (or roll back to) a published image: make deploy REF=ghcr.io/<owner>/ono:<sha>
+	scripts/deploy.sh $(REF) $(PROFILE)
+
+backup:           ## Online SQLite backup of the scan store to ./backups (see scripts/backup.sh)
+	scripts/backup.sh
+
+restore:          ## Restore the scan store from a backup: make restore BACKUP=backups/scans-<ts>.sqlite3
+	scripts/restore.sh $(BACKUP)

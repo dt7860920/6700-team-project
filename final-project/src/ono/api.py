@@ -3,6 +3,7 @@
 One process, one published port (8080). OpenAPI docs live at ``/docs``.
 
     GET  /health                     liveness
+    GET  /ready                       readiness: model + Executor reachable (200 | 503)
     GET  /info                       app / version / environment / backend (no secrets)
     GET  /targets                    the allowlist
     POST /scans                      start a scan in the background -> 202 + scan_id
@@ -33,15 +34,19 @@ One process, one published port (8080). OpenAPI docs live at ``/docs``.
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.types import ASGIApp
@@ -50,7 +55,7 @@ from ono import __version__
 from ono.analyzer import build_analyzer
 from ono.auth import GUARDS, READ_GUARDS, AuthDep, install_auth
 from ono.buildinfo import BuildInfoProvider
-from ono.config import Settings, configure_logging, get_settings
+from ono.config import Settings, configure_logging, get_settings, request_id_var
 from ono.errors import ScanBusyError
 from ono.executor.app import BodyLimitMiddleware
 from ono.metrics import TEXT_CONTENT_TYPE, build_metrics
@@ -59,6 +64,7 @@ from ono.models import (
     Finding,
     HealthResponse,
     InfoResponse,
+    ReadyResponse,
     Scan,
     ScanListItem,
     ScanListResponse,
@@ -143,6 +149,62 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+
+
+def _route_template(request: Request) -> str:
+    """The matched route's path template (``/scans/{scan_id}``), not the concrete URL.
+
+    Logging the template, not ``request.url.path``, keeps path parameters (a scan id) and the
+    query string out of the logs. Unmatched paths (404) have no route; report ``<unmatched>``
+    rather than echoing an arbitrary client-supplied path."""
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    return path if isinstance(path, str) else "<unmatched>"
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Assign a correlation id to each request, time it, and log one structured line.
+
+    The id comes from an inbound ``X-Request-Id`` when it is well-formed (so a proxy's id is
+    preserved) or is generated; it is bound to the logging context for the request and
+    returned in the ``X-Request-Id`` response header. The access line carries only
+    non-sensitive fields - the id, method, matched route template, status and duration -
+    never the query string, path parameters, headers or body (plan §10: no secrets, user
+    code, file names or model answers in logs).
+    """
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        incoming = request.headers.get("x-request-id", "")
+        request_id = incoming if _REQUEST_ID_RE.match(incoming) else uuid4().hex
+        token = request_id_var.set(request_id)
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = round((time.perf_counter() - start) * 1000, 2)
+            logger.bind(
+                request_id=request_id,
+                method=request.method,
+                endpoint=_route_template(request),
+                status=500,
+                duration_ms=duration_ms,
+            ).exception("request failed")
+            raise
+        finally:
+            request_id_var.reset(token)
+        response.headers["X-Request-Id"] = request_id
+        duration_ms = round((time.perf_counter() - start) * 1000, 2)
+        logger.bind(
+            request_id=request_id,
+            method=request.method,
+            endpoint=_route_template(request),
+            status=response.status_code,
+            duration_ms=duration_ms,
+        ).info("request")
+        return response
+
+
 def create_app(
     settings: Settings | None = None,
     registry: TargetRegistry | None = None,
@@ -218,13 +280,17 @@ def create_app(
     app.state.metrics = metrics
 
     # -- Hardening middleware (issues #117, #116) -------------------------
-    # Order matters: add_middleware stacks outermost-last, so BodyLimit (added last) is the
-    # outer wall - an oversized body is refused with 413 before anything buffers it - and the
-    # security headers are added just inside it, on every normal response.
+    # Order matters: add_middleware stacks outermost-last. RequestContextMiddleware is added
+    # last, so it is the outermost wall (every request, even a 413, gets an id and access
+    # line); BodyLimit sits just inside it, refusing an oversized body with 413 before anything
+    # buffers it; the security headers are added innermost, on every normal response.
     app.add_middleware(
         SecurityHeadersMiddleware, csp=settings.security_csp, hsts=settings.cookie_secure
     )
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_request_body_kb * 1024)
+    # Outermost (added last): assign the request id and time the whole request, so even a 413
+    # from the body-limit wall gets an id, an access line and the X-Request-Id header.
+    app.add_middleware(RequestContextMiddleware)
 
     # -- Error mapping ----------------------------------------------------
     @app.exception_handler(UnauthorizedTargetError)
@@ -250,6 +316,24 @@ def create_app(
     @app.get("/health", response_model=HealthResponse, tags=["ops"])
     async def health() -> HealthResponse:
         return HealthResponse()
+
+    @app.get(
+        "/ready",
+        response_model=ReadyResponse,
+        tags=["ops"],
+        summary="Readiness: are the backends reachable right now?",
+        description=(
+            "200 when every dependency this backend needs (the model endpoint and the sandbox "
+            "Executor on the service backend; nothing on the mock backend) is reachable, 503 "
+            "otherwise. Liveness is `GET /health`; this is the gate an orchestrator waits on "
+            "before sending traffic."
+        ),
+        responses={503: {"model": ReadyResponse, "description": "a dependency is not reachable"}},
+    )
+    async def ready(svc: ServiceDep) -> Response:
+        report = await run_in_threadpool(svc.readiness)
+        code = status.HTTP_200_OK if report.ready else status.HTTP_503_SERVICE_UNAVAILABLE
+        return JSONResponse(status_code=code, content=report.model_dump())
 
     @app.get("/info", response_model=InfoResponse, tags=["ops"])
     async def info(svc: ServiceDep) -> InfoResponse:

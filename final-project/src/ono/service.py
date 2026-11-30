@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 
@@ -34,6 +35,8 @@ from ono.metrics import Metrics
 from ono.models import (
     Finding,
     ProgressEvent,
+    ReadinessCheck,
+    ReadyResponse,
     Scan,
     ScanRequest,
     ScanResponse,
@@ -198,6 +201,39 @@ class ScanService:
 
     def count_scans(self) -> int:
         return self.store.count_scans()
+
+    def readiness(self) -> ReadyResponse:
+        """Probe the external dependencies this backend needs (model endpoint, Executor).
+
+        Blocking (short HTTP probes), so the route runs it in a thread pool. The mock backend
+        has no external dependency and is reported ready with no checks. Each probe degrades to
+        a failed check with the reason rather than raising, so ``/ready`` always answers.
+        """
+        backend = self.analyzer.backend
+        checks: list[ReadinessCheck] = []
+        # ServiceAnalyzer exposes `.executor` (ExecutorClient) and `.model` (with `.health`);
+        # the mock backend has neither, so getattr keeps this backend-agnostic.
+        executor = getattr(self.analyzer, "executor", None)
+        if executor is not None:
+            # Prefer the no-retry probe so a down Executor fails readiness fast, not after
+            # the full retry/backoff schedule; fall back to health() for any stub without it.
+            probe = getattr(executor, "health_once", None) or getattr(executor, "health", None)
+            if callable(probe):
+                checks.append(self._probe("executor", probe))
+        model = getattr(self.analyzer, "model", None)
+        model_health = getattr(model, "health", None)
+        if callable(model_health):
+            checks.append(self._probe("model", model_health))
+        return ReadyResponse(ready=all(c.ok for c in checks), backend=backend, checks=checks)
+
+    @staticmethod
+    def _probe(name: str, health: Callable[[], object]) -> ReadinessCheck:
+        try:
+            health()
+        except Exception as exc:
+            # Any probe failure means "not ready"; surface the reason, never raise.
+            return ReadinessCheck(name=name, ok=False, detail=str(exc)[:300])
+        return ReadinessCheck(name=name, ok=True)
 
     def close(self) -> None:
         """Stop accepting scans; queued ones are marked failed, running ones finish."""

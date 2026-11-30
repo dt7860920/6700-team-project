@@ -29,8 +29,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
+from loguru import logger
 
 from ono.config import AgentToolProtocol, Settings
+from ono.retry import RetryPolicy, parse_retry_after, retry_call
 
 if TYPE_CHECKING:
     from ono.metrics import Metrics
@@ -51,9 +53,29 @@ MODEL_TIMEOUT_S = 120.0
 HEALTH_TIMEOUT_S = 5.0
 MAX_REPLY_CHARS = 20_000  # anything longer is not a tool call or a verdict; cut it
 
+# Ephemeral HTTP statuses worth another try: a chat-completions call has no side effect, so
+# a transient gateway/overload answer can be safely re-sent. A 4xx (bad request, no such
+# model, tools rejected) is permanent and never retried.
+_RETRY_STATUSES = frozenset({429, 502, 503, 504})
+# Three tries over ~a second of jittered backoff: rides out a vLLM/Ollama restart or a brief
+# 503 without noticeably lengthening a scan when the endpoint is simply down.
+_MODEL_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.25, max_delay_s=4.0)
+
 
 class ModelError(RuntimeError):
     """The endpoint could not be used (unreachable, non-2xx, malformed body)."""
+
+
+class _TransientModelError(ModelError):
+    """An ephemeral failure (transport error, 429 rate-limit, or 502/503/504) safe to retry.
+
+    ``retry_after`` carries the server's requested wait (seconds, parsed from a ``Retry-After``
+    header) when one was given, so the retry loop can honour it instead of its own backoff.
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class BudgetExhaustedError(ModelError):
@@ -125,6 +147,7 @@ class ModelClient:
         timeout_s: float = MODEL_TIMEOUT_S,
         transport: httpx.BaseTransport | None = None,
         metrics: Metrics | None = None,
+        retry_policy: RetryPolicy = _MODEL_RETRY,
     ) -> None:
         if not settings.model_service_url:
             msg = "ModelClient requires settings.model_service_url"
@@ -137,6 +160,8 @@ class ModelClient:
         self._http = httpx.Client(timeout=timeout_s, transport=transport)
         # Optional: every request reports latency / outcome / token counts (never content).
         self._metrics = metrics
+        # Retry ephemeral transport/gateway failures with jittered exponential backoff.
+        self._retry = retry_policy
 
     @property
     def protocol(self) -> AgentToolProtocol:
@@ -228,28 +253,37 @@ class ModelClient:
         headers: dict[str, str] = {}
         if self._api_key is not None:
             headers["Authorization"] = f"Bearer {self._api_key.get_secret_value()}"
-        if self._metrics is None:
-            return self._request(payload, headers)
         start = time.perf_counter()
         reply: ModelReply | None = None
         try:
             reply = self._request(payload, headers)
             return reply
         finally:
-            self._metrics.model_request(
-                latency_s=time.perf_counter() - start,
-                ok=reply is not None,
+            latency_s = time.perf_counter() - start
+            if self._metrics is not None:
+                self._metrics.model_request(
+                    latency_s=latency_s,
+                    ok=reply is not None,
+                    prompt_tokens=reply.prompt_tokens if reply is not None else None,
+                    completion_tokens=reply.completion_tokens if reply is not None else None,
+                )
+            # Structured, content-free record of the round-trip: counts and timing only, never
+            # the prompt, the answer or any tool arguments (plan §10 logging hygiene).
+            logger.bind(
+                outcome="ok" if reply is not None else "error",
+                duration_ms=round(latency_s * 1000, 2),
                 prompt_tokens=reply.prompt_tokens if reply is not None else None,
                 completion_tokens=reply.completion_tokens if reply is not None else None,
-            )
+            ).debug("model request")
 
     def _request(self, payload: dict[str, object], headers: dict[str, str]) -> ModelReply:
-        try:
-            response = self._http.post(
-                f"{self.base_url}/chat/completions", json=payload, headers=headers
-            )
-        except httpx.HTTPError as exc:
-            raise ModelError(f"model endpoint unreachable at {self.base_url}: {exc}") from exc
+        response = retry_call(
+            lambda: self._send_once(payload, headers),
+            retry_on=lambda exc: isinstance(exc, _TransientModelError),
+            policy=self._retry,
+            on_retry=self._log_retry,
+            retry_after=lambda exc: getattr(exc, "retry_after", None),
+        )
         if not response.is_success:
             raise ModelError(
                 f"model endpoint returned {response.status_code}: {response.text[:300]}"
@@ -262,6 +296,29 @@ class ModelClient:
         if not isinstance(message, dict):
             raise ModelError("model endpoint returned a non-object message")
         return _reply_from_message(message, body.get("usage"))
+
+    def _send_once(self, payload: dict[str, object], headers: dict[str, str]) -> httpx.Response:
+        """One HTTP attempt. Ephemeral failures raise :class:`_TransientModelError` (retried);
+        a 4xx answer is returned as-is for :meth:`_request` to raise a permanent error on."""
+        try:
+            response = self._http.post(
+                f"{self.base_url}/chat/completions", json=payload, headers=headers
+            )
+        except httpx.HTTPError as exc:
+            raise _TransientModelError(
+                f"model endpoint unreachable at {self.base_url}: {exc}"
+            ) from exc
+        if response.status_code in _RETRY_STATUSES:
+            raise _TransientModelError(
+                f"model endpoint returned {response.status_code}: {response.text[:300]}",
+                retry_after=parse_retry_after(response.headers.get("retry-after")),
+            )
+        return response
+
+    def _log_retry(self, attempt: int, exc: Exception, delay_s: float) -> None:
+        log.warning(
+            "model endpoint transient failure (%s); retry %d in %.2fs", exc, attempt, delay_s
+        )
 
 
 def _rejects_tools(exc: ModelError) -> bool:
