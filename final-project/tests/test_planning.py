@@ -66,6 +66,20 @@ def test_python_xxe_parser_on_tainted_input_is_a_sink() -> None:
     assert not any(cwe == "CWE-611" and line == 7 for _f, line, cwe, _s in _hits(module))
 
 
+def test_js_libxmljs_xxe_on_tainted_input_is_a_sink() -> None:
+    # libxmljs parsing attacker input resolves external entities (CWE-611); a constant is safe.
+    module = _js(
+        """
+        app.post("/x", (req, res) => {
+          libxmljs.parseXml(req.body.xml);
+          libxmljs.parseXmlString("<a/>");
+        });
+        """
+    )
+    assert ("app.js", 3, "CWE-611", "tainted") in _hits(module)
+    assert not any(cwe == "CWE-611" and line == 4 for _f, line, cwe, _s in _hits(module))
+
+
 # ---------------------------------------------------------------------------
 # Python front-end
 # ---------------------------------------------------------------------------

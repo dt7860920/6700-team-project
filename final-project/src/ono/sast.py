@@ -421,16 +421,30 @@ def diversity_group(file: str, cwe: str) -> tuple[str, str]:
 
 
 def diversify(candidates: Sequence[Candidate]) -> list[Candidate]:
-    """Re-order an already priority-sorted queue round-robin across :func:`diversity_group`
-    buckets, so a later ``max_candidates`` cut keeps a spread of vulnerability classes and
-    areas instead of many near-duplicate hits from one class in one directory.
+    """Re-order an already priority-sorted queue so a later ``max_candidates`` cut keeps a
+    spread of vulnerability classes and areas instead of many near-duplicate hits from one
+    class in one directory.
 
-    Input order is the authority: a bucket keeps its members in the order given (so the
-    highest-priority sink of each class/area is that bucket's representative), and the buckets
-    themselves are visited in the order their first member appears (so a reachable, high-severity
-    bucket is served before a weaker one). The result is a stable permutation - no candidate is
-    dropped here; the cap, applied afterwards, is what bounds the queue.
+    The order is: one *representative* per :func:`diversity_group` bucket first (the bucket's
+    highest-priority sink, buckets in the order their first member appears), then the overflow
+    (every bucket's 2nd+ member) re-sorted by :func:`rank`. Breadth wins the scarce model-call
+    slots, yet within the overflow a real high-severity sink is never demoted below a
+    lower-severity one.
+
+    Audit-class hits (``.audit.`` rules: plain-http, ``debug=True`` and the like - advisories,
+    not injection sinks) are diversified the same way but only *after* every real sink, so a
+    lone audit bucket's representative cannot take a slot from a real sink's overflow member.
+    The result is a permutation - nothing is dropped here; the cap, applied afterwards, bounds
+    the queue.
     """
+    real = [c for c in candidates if ".audit." not in c.rule]
+    audit = [c for c in candidates if ".audit." in c.rule]
+    return _round_robin(real) + _round_robin(audit)
+
+
+def _round_robin(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """Representatives (one per :func:`diversity_group`, in first-seen order) then the overflow
+    (every bucket's remaining members) re-sorted by :func:`rank`, file, line and CWE."""
     buckets: dict[tuple[str, str], list[Candidate]] = {}
     order: list[tuple[str, str]] = []
     for c in candidates:
@@ -439,17 +453,10 @@ def diversify(candidates: Sequence[Candidate]) -> list[Candidate]:
             buckets[key] = []
             order.append(key)
         buckets[key].append(c)
-    out: list[Candidate] = []
-    depth = 0
-    remaining = len(candidates)
-    while remaining:
-        for key in order:
-            members = buckets[key]
-            if depth < len(members):
-                out.append(members[depth])
-                remaining -= 1
-        depth += 1
-    return out
+    reps = [buckets[key][0] for key in order]
+    overflow = [c for key in order for c in buckets[key][1:]]
+    overflow.sort(key=lambda c: (*rank(c), c.file, c.line, c.cwe_hint))
+    return reps + overflow
 
 
 def pattern_rules_for(file: str) -> tuple[PatternRule, ...]:

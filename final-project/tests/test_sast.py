@@ -86,6 +86,21 @@ def test_diversity_group_buckets_by_cwe_and_directory() -> None:
     assert sast.diversity_group("root.php", "CWE-89") == ("CWE-89", "")
 
 
+def test_diversify_demotes_audit_hits_below_real_sinks() -> None:
+    # A low-severity audit hit (its own single-member bucket) must not take a model-call slot
+    # from a real ERROR sink: it is demoted below BOTH SQL sinks, even the overflow one, so a
+    # cap of 2 keeps the two real sinks and drops the audit advisory.
+    sqli = [sast.Candidate("db/a.py", i, "CWE-89", "sql", severity="ERROR") for i in (1, 2)]
+    audit = sast.Candidate("net/b.py", 3, "CWE-319", "x.audit.http", severity="INFO")
+    ordered = sast.diversify([sqli[0], audit, sqli[1]])
+    assert [(c.cwe_hint, c.rule) for c in ordered] == [
+        ("CWE-89", "sql"),  # representative of the real bucket
+        ("CWE-89", "sql"),  # its overflow member - still ahead of the audit hit
+        ("CWE-319", "x.audit.http"),  # audit advisory last
+    ]
+    assert all(".audit." not in c.rule for c in sast.cap_queue(ordered, 2))
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
