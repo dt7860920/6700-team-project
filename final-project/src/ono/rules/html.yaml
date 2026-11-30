@@ -1,0 +1,75 @@
+# Bundled Semgrep rules for HTML templates and static pages.
+#
+# The Semgrep registry has no HTML pack (p/html is 404), so these ship with Ono and are
+# appended when a target declares HTML. They run in Semgrep's generic (regex) mode, limited
+# to HTML-like files by `paths.include`, so they work offline. Every rule carries a CWE:
+# sast.parse_semgrep_results drops results without one.
+rules:
+  - id: ono.html.script-src-plain-http
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: ERROR
+    message: "A script is loaded over plain http; a network attacker can replace it (MITM)."
+    metadata:
+      cwe: "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
+      category: security
+    pattern-regex: '(?i)<script\b[^>]*\bsrc\s*=\s*["'']?http://'
+
+  - id: ono.html.external-script-missing-integrity
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: WARNING
+    message: "A third-party script is loaded without a Subresource Integrity (integrity=) hash."
+    metadata:
+      cwe: "CWE-353: Missing Support for Integrity Check"
+      category: security
+    pattern-regex: '(?i)<script\b(?![^>]*\bintegrity\s*=)[^>]*\bsrc\s*=\s*["'']?(https?:)?//'
+
+  - id: ono.html.form-action-plain-http
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: ERROR
+    message: "A form submits over plain http; its fields (often credentials) travel in cleartext."
+    metadata:
+      cwe: "CWE-319: Cleartext Transmission of Sensitive Information"
+      category: security
+    pattern-regex: '(?i)<form\b[^>]*\baction\s*=\s*["'']?http://'
+
+  - id: ono.html.target-blank-without-noopener
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: INFO
+    message: "target=\"_blank\" without rel=\"noopener\" lets the opened page navigate this one (tabnabbing)."
+    metadata:
+      cwe: "CWE-1022: Use of Web Link to Untrusted Target with window.opener Access"
+      category: security
+    pattern-regex: '(?i)<a\b(?![^>]*\brel\s*=\s*["''][^"'']*\bno(opener|referrer)\b)[^>]*\btarget\s*=\s*["'']?_blank'
+
+  - id: ono.html.raw-html-binding
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.vue", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: WARNING
+    message: >-
+      Raw-HTML binding (ng-bind-html / v-html / dangerouslySetInnerHTML / unescaped template
+      output) renders its value as markup; XSS if any of it is attacker-controlled.
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      category: security
+    pattern-regex: '(?i)(\bng-bind-html\s*=|\bv-html\s*=|dangerouslySetInnerHTML|<%-|\{\{\{|\|\s*safe\b)'
+
+
+  - id: ono.html.javascript-url
+    languages: [generic]
+    paths:
+      include: ["*.html", "*.htm", "*.xhtml", "*.ejs", "*.hbs", "*.njk", "*.jinja", "*.jinja2"]
+    severity: WARNING
+    message: "A javascript: URL in an href/src/action executes script when followed."
+    metadata:
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      category: security
+    pattern-regex: '(?i)\b(href|src|action|formaction)\s*=\s*["'']?\s*javascript:'

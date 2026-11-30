@@ -12,7 +12,22 @@ from ono.targets import Target
 
 GITHUB_API = "https://api.github.com"
 SUPPORTED_LANGUAGES = frozenset(
-    {"Python", "JavaScript", "TypeScript", "Java", "Go", "Ruby", "PHP", "C", "C++", "C#"}
+    {
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Java",
+        "Go",
+        "Ruby",
+        "PHP",
+        "C",
+        "C++",
+        "C#",
+        # Non-code file types, scanned by p/dockerfile and Ono's bundled HTML/CSS rules.
+        "Dockerfile",
+        "HTML",
+        "CSS",
+    }
 )
 _OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")

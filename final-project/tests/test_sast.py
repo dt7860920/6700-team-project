@@ -484,7 +484,10 @@ def test_fallback_on_a_non_python_target_is_flagged_degraded(
     )
     assert result.engine == "regex" and result.candidates == []
     assert result.degraded.startswith("Semgrep unavailable (semgrep is not installed)")
-    assert "covers Python only; java, javascript source was not analyzed" in result.degraded
+    assert (
+        "covers Python, Dockerfile, HTML and CSS only; java, javascript source was not analyzed"
+        in result.degraded
+    )
     assert result.degraded.endswith("results are incomplete")
 
 
