@@ -31,6 +31,77 @@ export const STAGE_ORDER: StageName[] = ["ingest", "sast", "plan", "analyze", "v
 
 export const SEVERITY_ORDER: Severity[] = ["critical", "high", "medium", "low"];
 
+export const SEVERITY_LABELS: Record<Severity, string> = {
+  critical: "Critical",
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+};
+
+// Plain-language guidance so analysts read severity consistently (issue #44).
+export const SEVERITY_HELP: Record<Severity, string> = {
+  critical: "Remote code execution or equivalent full compromise; fix first.",
+  high: "Serious impact (e.g. injection, auth bypass); fix urgently.",
+  medium: "Meaningful weakness, usually needs other conditions to exploit.",
+  low: "Limited impact or hard to reach; fix when convenient.",
+};
+
+// A finding's proof state — the single source of truth for the verdict shown on
+// a card (issues #64, #122). "verified" is set by the deterministic verifier and
+// ONLY ever true at rung >= 3; everything else is a model assertion, never a check.
+export type Verdict = "proven" | "asserted";
+
+export const verdictOf = (f: { verified: boolean }): Verdict =>
+  f.verified ? "proven" : "asserted";
+
+// Confidence is a model self-estimate and is capped (currently 0.8) while a
+// finding is unproven, so 0.8 on an unverified finding is the ceiling, not
+// near-certainty (issue #30). Only a verified finding may report above the cap.
+export const UNVERIFIED_CONFIDENCE_CAP = 0.8;
+
+// Does the finding carry a real CWE id? A rung-1 "flagged line" need not have
+// one, and the card must not render a CWE it does not have (issues #62/#63).
+export const hasRealCwe = (cwe: string | null | undefined): boolean =>
+  !!cwe && /CWE-\d+/i.test(cwe) && !/CWE-0+\b/i.test(cwe);
+
+// How an empty (0-finding) scan should be read. A clean result must never look
+// like a dismissed candidate or a filtered one (issues #31/#33/#40). Driven off
+// the honest Scan.message the backend now emits.
+export type EmptyKind = "no-candidates" | "none-confirmed" | "filtered" | "clean";
+
+export interface EmptyInfo {
+  kind: EmptyKind;
+  hidden?: number; // findings hidden below the rung threshold (filtered)
+  minRung?: number; // the rung threshold that hid them (filtered)
+  candidates?: number; // candidates analyzed but not confirmed (none-confirmed)
+}
+
+export function classifyEmpty(message: string | null | undefined): EmptyInfo {
+  const m = (message ?? "").toLowerCase();
+  if (/below (?:the )?(?:threshold|rung)/.test(m)) {
+    // "...(N finding(s) below threshold hidden)" — take the count next to
+    // "below", not the leading "0 findings".
+    const hidden = Number(/(\d+)\s+findings?\s+below\s+(?:the\s+)?threshold/.exec(m)?.[1] ?? 0);
+    const minRung = Number(/rung\s*>?=?\s*(\d+)/.exec(m)?.[1] ?? 0);
+    return { kind: "filtered", hidden, minRung };
+  }
+  if (/no candidate/.test(m)) return { kind: "no-candidates" };
+  if (/none could be confirmed|none confirmed|candidate\(s\) analyzed|candidates analyzed/.test(m)) {
+    const candidates = Number(/(\d+)\s+candidate/.exec(m)?.[1] ?? 0);
+    return { kind: "none-confirmed", candidates };
+  }
+  return { kind: "clean" };
+}
+
+// Any "N more ... below rung M hidden" suffix on a non-empty summary (issue #40),
+// so a filtered-down result still says results were withheld.
+export function hiddenBelowRung(message: string | null | undefined): { hidden: number; minRung: number } | null {
+  const m = (message ?? "").toLowerCase();
+  const hit = /(\d+)\s+more\s+finding[^.]*below\s+rung\s*(\d+)\s+hidden/.exec(m);
+  if (!hit) return null;
+  return { hidden: Number(hit[1]), minRung: Number(hit[2]) };
+}
+
 export const cweUrl = (cwe: string): string => {
   const num = cwe.replace(/\D/g, "");
   return `https://cwe.mitre.org/data/definitions/${num}.html`;

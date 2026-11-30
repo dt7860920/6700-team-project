@@ -93,10 +93,17 @@ export function Composer({
 
   return (
     <div className="mx-auto w-full max-w-2xl">
-      {/* greeting */}
-      <div className="mb-5 flex items-center justify-center gap-3">
-        <Logo size={26} className="text-clay" />
-        <h2 className="font-serif text-3xl font-normal text-ink">Let&apos;s find the real ones</h2>
+      {/* greeting — describes what this deployment actually does, so the header
+          never promises a capability the cards say is off (issue #58). */}
+      <div className="mb-5 text-center">
+        <div className="mb-2 flex items-center justify-center gap-3">
+          <Logo size={26} className="text-clay" />
+          <h2 className="font-serif text-3xl font-normal text-ink">Let&apos;s find the real ones</h2>
+        </div>
+        <p className="mx-auto max-w-[46ch] text-sm text-muted">
+          Static analysis shortlists candidates, the agent investigates them, and a deterministic
+          verifier proves the real ones. Fixes and detection rules appear when produced.
+        </p>
       </div>
 
       {/* input box */}

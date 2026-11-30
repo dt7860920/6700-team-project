@@ -4,6 +4,7 @@ import type { TargetSummary } from "../api/types";
 import { ActivityLog } from "../components/ActivityLog";
 import { ExportBar } from "../components/ExportBar";
 import { FindingsList } from "../components/FindingsList";
+import { StageStrip } from "../components/StageStrip";
 import { WorkflowGraph } from "../components/WorkflowGraph";
 import type { useScan } from "../hooks/useScan";
 
@@ -65,6 +66,7 @@ export function ScanPage({ scan, targets }: Props) {
               <span className="text-clay">›</span> {s.progress}
             </div>
           )}
+          <StageStrip scan={s} />
           <WorkflowGraph scan={s} />
           {/* Findings first: once the scan is done they are what the reader came for; the
               activity log is the audit trail underneath. */}
