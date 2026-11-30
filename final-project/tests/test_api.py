@@ -165,6 +165,54 @@ def test_scan_options_are_validated(client: TestClient) -> None:
     assert r.status_code == 422
 
 
+# ---------------------------------------------------------------------------
+# GET /scans: the history list (issue #114)
+# ---------------------------------------------------------------------------
+
+
+def test_scan_list_is_newest_first_with_history_fields(client: TestClient) -> None:
+    first = start_and_wait(client, {"target_id": "pygoat"})
+    second = start_and_wait(client, {"target_id": "juice-shop"})
+
+    r = client.get("/scans")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["total"] == 2 and body["limit"] == 50 and body["offset"] == 0
+    ids = [row["scan_id"] for row in body["scans"]]
+    # newest first: the juice-shop scan was submitted (created) last
+    assert ids == [second["scan_id"], first["scan_id"]]
+
+    row = body["scans"][0]
+    # a dashboard row without fetching the scan: identity, status, counts, per-rung histogram
+    assert row["target_id"] == "juice-shop"
+    assert row["status"] == "done"
+    assert row["created_at"] and row["completed_at"]
+    assert isinstance(row["languages"], list)
+    assert isinstance(row["findings_by_rung"], dict)
+    assert sum(row["findings_by_rung"].values()) == row["findings_count"]
+    # the heavy fields are not part of a list row
+    assert "events" not in row and "pipeline" not in row and "findings" not in row
+
+
+def test_scan_list_limit_and_offset_page_through(client: TestClient) -> None:
+    ids = [start_and_wait(client, {"target_id": "pygoat"})["scan_id"] for _ in range(3)]
+    newest_first = list(reversed(ids))
+
+    page1 = client.get("/scans", params={"limit": 2, "offset": 0}).json()
+    assert [r["scan_id"] for r in page1["scans"]] == newest_first[:2]
+    assert page1["total"] == 3 and page1["limit"] == 2
+
+    page2 = client.get("/scans", params={"limit": 2, "offset": 2}).json()
+    assert [r["scan_id"] for r in page2["scans"]] == newest_first[2:]
+
+
+def test_scan_list_caps_the_limit(client: TestClient) -> None:
+    # Above the hard cap (200) is a validation error, not an unbounded page.
+    assert client.get("/scans", params={"limit": 9999}).status_code == 422
+    assert client.get("/scans", params={"limit": 0}).status_code == 422
+    assert client.get("/scans", params={"offset": -1}).status_code == 422
+
+
 def test_snippet_scan_without_code_is_rejected(client: TestClient) -> None:
     """Issue #28: a snippet scan with nothing to scan must be rejected, not run to 'done'."""
     missing = client.post("/scans", json={"target_id": "snippet"})

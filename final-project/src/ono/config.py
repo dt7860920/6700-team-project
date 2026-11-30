@@ -659,6 +659,19 @@ class Settings(BaseSettings):
             "Also skips the KEV/EPSS exploitation-intel enrichment below."
         ),
     )
+    sca_scan_enabled: bool = Field(
+        default=True,
+        description=(
+            "Fold the OSV dependency (SCA) scan into every repository scan (issue #138): a "
+            "completed repo scan then carries an `sca` section in GET /scans/{id}. Snippet "
+            "scans never run it. It runs after analyze/verify over the still-present clone, so "
+            "it only adds latency to the tail of a scan (one batched OSV request plus the "
+            "optional KEV/EPSS feeds, each bounded by sca_timeout_s and degrading on timeout). "
+            "False = scans skip the fold and carry no dependency section; the standalone POST "
+            "/sca route and the scan_dependencies entry point are unaffected. Also gated by "
+            "sca_enabled."
+        ),
+    )
 
     # -- Exploitation-based prioritization: CISA KEV + EPSS (ono/sca/intel.py) ----------
     # Enrich each OSV finding with two free, daily-updated, ecosystem-agnostic feeds that key

@@ -41,6 +41,7 @@ from ono.models import (
     StageResult,
     utcnow,
 )
+from ono.sca import ScaReport
 from ono.sources import SourceCheckError, check_public_github_repo, target_from_public_github
 from ono.store import ScanStore
 from ono.targets import Target, TargetRegistry
@@ -191,6 +192,13 @@ class ScanService:
     def get_finding(self, finding_id: str) -> Finding | None:
         return self.store.get_finding(finding_id)
 
+    def list_scans(self, *, limit: int, offset: int) -> list[Scan]:
+        """Newest-first page of scans for the history view (``GET /scans``)."""
+        return self.store.list_scans(limit=limit, offset=offset)
+
+    def count_scans(self) -> int:
+        return self.store.count_scans()
+
     def close(self) -> None:
         """Stop accepting scans; queued ones are marked failed, running ones finish."""
         with self._lock:
@@ -209,6 +217,7 @@ class ScanService:
             scan_id=f"scn_{uuid.uuid4().hex[:12]}",
             target_id=target.target_id,
             target_name=target.name,
+            languages=list(target.languages),
             status=status,
             model_backend=self.analyzer.backend,
             created_at=utcnow(),
@@ -291,6 +300,7 @@ class ScanService:
             message=result.summary,
             findings=findings,
             pipeline=result.stages,
+            sca=result.sca,
         )
         log.info("scan %s done: %s", scan_id, result.summary)
         return scan, findings
@@ -303,9 +313,13 @@ class ScanService:
         message: str,
         findings: list[Finding] | None = None,
         pipeline: list[StageResult] | None = None,
+        sca: ScaReport | None = None,
     ) -> Scan:
         findings = findings or []
         completed_at: datetime = utcnow()
+        by_rung: dict[int, int] = {}
+        for f in findings:
+            by_rung[f.rung] = by_rung.get(f.rung, 0) + 1
 
         def change(scan: Scan) -> Scan:
             update: dict[str, object] = {
@@ -314,6 +328,7 @@ class ScanService:
                 "message": message,
                 "progress": "",
                 "findings_count": len(findings),
+                "findings_by_rung": by_rung,
                 "events": [
                     *scan.events,
                     ProgressEvent(at=completed_at, message=f"Scan {status}: {message}"),
@@ -321,6 +336,8 @@ class ScanService:
             }
             if pipeline is not None:
                 update["pipeline"] = pipeline
+            if sca is not None:
+                update["sca"] = sca
             return scan.model_copy(update=update)
 
         updated = self.store.update_scan(scan_id, change)

@@ -60,6 +60,7 @@ from ono.orchestrator import DetectionOrchestrator, DetectionReport, ExecutorPro
 from ono.planning import ThreatMap, threat_map
 from ono.progress import NullProgress, ProgressSink
 from ono.sast import PATTERN_RULES, Candidate, scan_text
+from ono.sca import ScaReport, scan_dependencies
 from ono.targets import Target
 from ono.verifier import GradedVerifier, VerifyReport
 
@@ -111,6 +112,10 @@ class AnalysisResult:
     # like a clean repo (issue #40), so the summary must say when results were filtered.
     hidden_below_rung: int = 0
     min_rung: int = 1
+    # Dependency (SCA) report folded into the scan result (issue #138). Set by the service
+    # backend after the pipeline, best-effort, over the still-present clone workspace; None for
+    # snippet scans, when SCA is disabled, or on the mock backend (which clones nothing).
+    sca: ScaReport | None = None
 
     @property
     def summary(self) -> str:
@@ -842,12 +847,42 @@ class ServiceAnalyzer(BaseAnalyzer):
                     self.settings.model_name,
                     self.base_url,
                 )
-                return super().run(scan_id, target, options)
+                result = super().run(scan_id, target, options)
+                # Fold the dependency (SCA) scan into the result while the clone is still
+                # on disk (issue #138). Best-effort: it runs after the pipeline, never on
+                # its critical path, and a failure/timeout only leaves result.sca unset.
+                result.sca = self._maybe_scan_dependencies(scan_id, target)
+                return result
         finally:
             # The clone is a copy we never keep: remove it whether or not the run succeeded.
             ingest.cleanup_workspace(self._local.workspace)
             self._local.workspace = None
             self._local.scan_id = None
+
+    def _maybe_scan_dependencies(self, scan_id: str, target: Target) -> ScaReport | None:
+        """Run the OSV SCA over the clone workspace, best-effort (issue #138).
+
+        Returns the :class:`~ono.sca.ScaReport` to attach to the scan, or ``None`` when SCA
+        should not run here: a snippet target (no dependency manifests to scan), SCA disabled
+        globally (``sca_enabled``) or the per-scan fold switched off (``sca_scan_enabled``).
+
+        Cost: one batched OSV.dev request (plus the optional KEV/EPSS feeds), each bounded by
+        ``sca_timeout_s`` and degrading rather than aborting. It is deliberately *after* the
+        analyze/verify stages, so it only ever adds latency to the tail of a scan, and it is
+        wrapped so a crash in the SCA layer can never fail the scan - the scan simply carries
+        no dependency section. ``scan_dependencies`` itself never raises; the guard is belt
+        and braces against an unexpected failure in its (network-touching) internals.
+        """
+        if target.kind == "snippet":
+            return None
+        if not (self.settings.sca_enabled and self.settings.sca_scan_enabled):
+            return None
+        try:
+            self.report("Scanning declared dependencies against OSV.dev")
+            return scan_dependencies(self._workspace, settings=self.settings)
+        except Exception:
+            log.exception("scan %s: dependency (SCA) scan failed; continuing without it", scan_id)
+            return None
 
     def _check_model(self) -> None:
         """Fail before cloning if the model endpoint is down (it used to fail mid-analysis)."""

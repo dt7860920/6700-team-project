@@ -26,9 +26,11 @@ from ono.errors import PipelineError
 from ono.executor.client import ExecutorClient
 from ono.models import ScanOptions, ScanRequest
 from ono.progress import RecordingProgress
+from ono.sca import scan as sca_scan
 from ono.service import ScanService
 from ono.store import InMemoryScanStore
 from ono.targets import Target, TargetRegistry, get_registry
+from test_sca import _client, _vuln_record
 
 FIXTURE_REPO = Path(__file__).parent / "fixtures" / "vuln_repo"
 SNIPPET = 'import os\nos.system("ping " + host)\n'
@@ -484,6 +486,109 @@ def test_stages_outside_run_fail_loudly(repo: Target, workspace: Path) -> None:
     analyzer = _analyzer(_settings(workspace), ScriptedModel())
     with pytest.raises(RuntimeError, match="must run via run"):
         analyzer.sast_shortlist(repo, ScanOptions())
+
+
+# -- SCA folded into the scan result (issue #138) -------------------------------------
+
+
+def _repo_with_requirements(tmp_path: Path, requirements: str = "flask==0.5\n") -> Target:
+    """A repo target whose local source carries a dependency manifest (no network)."""
+    source = tmp_path / "dep-src"
+    source.mkdir()
+    (source / "requirements.txt").write_text(requirements)
+    (source / "app.py").write_text("x = 1\n")  # inert: no SAST candidate, so no model call
+    return Target(
+        target_id="dep-repo",
+        name="dep",
+        kind="repo",
+        languages=["python"],
+        source=str(source),
+        snapshot="fixture",
+    )
+
+
+def test_repo_scan_folds_in_an_sca_section(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repo scan attaches an SCA report, sourced through the OSV client-injection seam."""
+    repo = _repo_with_requirements(tmp_path)
+    db = {("PyPI", "flask", "0.5"): [_vuln_record("CVE-z", aliases=["CVE-z"], fixed="1.0")]}
+    monkeypatch.setattr(sca_scan, "_client_factory", lambda _s: _client(db))
+    settings = _settings(workspace, kev_epss_enabled=False)  # never touch the KEV/EPSS feeds
+    result = _analyzer(settings, ScriptedModel()).run("scn_sca", repo, ScanOptions())
+    assert result.sca is not None
+    assert result.sca.status == "ok"
+    assert result.sca.dependencies_scanned == 1
+    assert [f.vuln_ids for f in result.sca.findings] == [["CVE-z"]]
+    assert not (workspace / "scn_sca").exists()  # workspace still cleaned up afterwards
+
+
+def test_snippet_scan_has_no_sca_section(
+    snippet: Target, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Snippet scans never run SCA (there are no declared dependencies to check)."""
+
+    def must_not_run(_settings: Any) -> Any:
+        raise AssertionError("SCA must not run for a snippet scan")
+
+    monkeypatch.setattr(sca_scan, "_client_factory", must_not_run)
+    result = _analyzer(_settings(workspace), ScriptedModel()).run(
+        "scn_snip", snippet, ScanOptions(snippet="print('hello')\n")
+    )
+    assert result.sca is None
+
+
+def test_failing_sca_does_not_fail_the_scan(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Best-effort: a crash inside the SCA layer leaves no section but never fails the scan."""
+    repo = _repo_with_requirements(tmp_path)
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("OSV layer exploded")
+
+    monkeypatch.setattr("ono.analyzer.scan_dependencies", boom)
+    settings = _settings(workspace, kev_epss_enabled=False)
+    result = _analyzer(settings, ScriptedModel()).run("scn_boom", repo, ScanOptions())
+    # the scan completed normally; it simply carries no dependency section
+    assert result.sca is None
+    assert [s.stage for s in result.stages][:3] == ["ingest", "sast", "plan"]
+    assert all(s.status != "failed" for s in result.stages)
+
+
+def test_sca_fold_is_gated_by_sca_scan_enabled(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo_with_requirements(tmp_path)
+    monkeypatch.setattr(
+        sca_scan,
+        "_client_factory",
+        lambda _s: _client({}),  # would run if the fold fired
+    )
+    settings = _settings(workspace, sca_scan_enabled=False)
+    result = _analyzer(settings, ScriptedModel()).run("scn_off", repo, ScanOptions())
+    assert result.sca is None
+
+
+def test_service_run_scan_stores_the_sca_section_on_the_scan(
+    tmp_path: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: GET /scans/{id} (via get_scan) returns the folded SCA report."""
+    repo = _repo_with_requirements(tmp_path)
+    db = {("PyPI", "flask", "0.5"): [_vuln_record("CVE-z", aliases=["CVE-z"], fixed="1.0")]}
+    monkeypatch.setattr(sca_scan, "_client_factory", lambda _s: _client(db))
+    settings = _settings(workspace, kev_epss_enabled=False)
+    analyzer = _analyzer(settings, ScriptedModel())
+    registry = TargetRegistry({"dep-repo": repo})
+    service = ScanService(settings, registry, analyzer, InMemoryScanStore())
+    response = service.run_scan(ScanRequest(target_id="dep-repo"))
+    assert response.status == "done"
+    stored = service.get_scan(response.scan_id)
+    assert stored is not None and stored.sca is not None
+    assert stored.sca.status == "ok"
+    assert stored.sca.findings[0].vuln_ids == ["CVE-z"]
+    assert stored.languages == ["python"]  # language badges carried on the scan record
+    service.close()
 
 
 def test_degraded_sast_fallback_on_non_python_target_is_reported(
