@@ -280,9 +280,10 @@ def create_app(
     app.state.metrics = metrics
 
     # -- Hardening middleware (issues #117, #116) -------------------------
-    # Order matters: add_middleware stacks outermost-last, so BodyLimit (added last) is the
-    # outer wall - an oversized body is refused with 413 before anything buffers it - and the
-    # security headers are added just inside it, on every normal response.
+    # Order matters: add_middleware stacks outermost-last. RequestContextMiddleware is added
+    # last, so it is the outermost wall (every request, even a 413, gets an id and access
+    # line); BodyLimit sits just inside it, refusing an oversized body with 413 before anything
+    # buffers it; the security headers are added innermost, on every normal response.
     app.add_middleware(
         SecurityHeadersMiddleware, csp=settings.security_csp, hsts=settings.cookie_secure
     )

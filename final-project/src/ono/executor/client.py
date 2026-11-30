@@ -37,7 +37,7 @@ from ono.executor.models import (
     TestRunResult,
     TreeListing,
 )
-from ono.retry import RetryPolicy, retry_call
+from ono.retry import RetryPolicy, parse_retry_after, retry_call
 
 __all__ = [
     "ExecutorAuthError",
@@ -93,10 +93,12 @@ class SandboxNotRunningError(ExecutorError):
 class ExecutorRequestError(ExecutorError):
     """Any other non-2xx answer; ``status_code`` and ``detail`` carry the specifics."""
 
-    def __init__(self, status_code: int, detail: str) -> None:
+    def __init__(self, status_code: int, detail: str, *, retry_after: float | None = None) -> None:
         super().__init__(f"executor returned {status_code}: {detail}")
         self.status_code = status_code
         self.detail = detail
+        self.retry_after = retry_after
+        """Server-requested wait (seconds) from a ``Retry-After`` header, when one was sent."""
 
 
 class ExecutorClient:
@@ -172,6 +174,7 @@ class ExecutorClient:
                 n,
                 delay,
             ),
+            retry_after=lambda exc: getattr(exc, "retry_after", None),
         )
 
     def _request_once(
@@ -213,11 +216,20 @@ class ExecutorClient:
             raise SandboxNotFoundError(detail)
         if response.status_code == 409:
             raise SandboxNotRunningError(detail)
-        raise ExecutorRequestError(response.status_code, detail)
+        raise ExecutorRequestError(
+            response.status_code,
+            detail,
+            retry_after=parse_retry_after(response.headers.get("retry-after")),
+        )
 
     # -- service ------------------------------------------------------------------
     def health(self) -> ExecutorHealth:
         return ExecutorHealth.model_validate(self._request("GET", "/health").json())
+
+    def health_once(self) -> ExecutorHealth:
+        """A single, no-retry health probe. Used by ``/ready``, which must fail fast: a down
+        Executor should answer 503 promptly rather than after the full retry/backoff schedule."""
+        return ExecutorHealth.model_validate(self._request_once("GET", "/health").json())
 
     def list_sandboxes(self) -> list[SandboxInfo]:
         data = self._request("GET", "/sandboxes").json()
@@ -427,16 +439,20 @@ def _is_retriable(exc: Exception, *, idempotent: bool) -> bool:
     """Which failures :meth:`ExecutorClient._request` may retry.
 
     A pure connection failure (:class:`_ConnectFailureError`) never reached the server, so it is
-    safe to retry whatever the method. A read timeout (:class:`ExecutorUnavailableError`) or
-    a gateway 502/503/504 (:class:`ExecutorRequestError`) might mean a non-idempotent request
-    already ran, so those are retried only for idempotent methods. Everything else - a 401,
-    404, 409, 413 or any other 4xx - is permanent and never retried.
+    safe to retry whatever the method. A ``429`` means the server *rejected* the request before
+    acting on it (rate limit), so it too is safe to retry for any method, honouring any
+    ``Retry-After``. A read timeout (:class:`ExecutorUnavailableError`) or a gateway 502/503/504
+    (:class:`ExecutorRequestError`) might mean a non-idempotent request already ran, so those are
+    retried only for idempotent methods. Everything else - a 401, 404, 409, 413 or any other 4xx
+    - is permanent and never retried.
     """
     if isinstance(exc, _ConnectFailureError):
         return True
     if isinstance(exc, ExecutorUnavailableError):
         return idempotent
     if isinstance(exc, ExecutorRequestError):
+        if exc.status_code == 429:
+            return True
         return idempotent and exc.status_code in _RETRY_STATUSES
     return False
 

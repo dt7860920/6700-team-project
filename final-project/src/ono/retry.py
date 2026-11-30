@@ -19,8 +19,33 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
-__all__ = ["RetryPolicy", "retry_call"]
+__all__ = ["RetryPolicy", "parse_retry_after", "retry_call"]
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Parse an HTTP ``Retry-After`` header into *seconds to wait from now*, or ``None``.
+
+    Accepts the two forms the spec allows: a non-negative delta-seconds integer (``"2"``) or
+    an HTTP-date (``"Wed, 21 Oct 2026 07:28:00 GMT"``). A past date clamps to ``0``. Anything
+    unparseable returns ``None`` so the caller falls back to normal jittered backoff.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +70,7 @@ def retry_call[T](
     retry_on: Callable[[Exception], bool],
     policy: RetryPolicy,
     on_retry: Callable[[int, Exception, float], None] | None = None,
+    retry_after: Callable[[Exception], float | None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> T:
     """Call ``fn`` until it succeeds, a non-retriable error is raised, or attempts run out.
@@ -55,6 +81,10 @@ def retry_call[T](
         policy: how many attempts and the backoff schedule.
         on_retry: optional hook ``(attempt, exc, delay_s)`` called just before each sleep
             (used to log the retry).
+        retry_after: optional hook mapping the raised exception to a server-requested delay
+            in seconds (e.g. parsed from a ``429``/``503`` ``Retry-After`` header). When it
+            returns a value that delay is honoured instead of the jittered backoff, bounded by
+            ``policy.max_delay_s`` so a hostile or long header cannot block a worker unbounded.
         sleep: injectable sleep (tests pass a no-op to run instantly).
 
     Returns:
@@ -71,6 +101,10 @@ def retry_call[T](
             if attempt >= policy.max_attempts or not retry_on(exc):
                 raise
             delay = policy.backoff(attempt)
+            if retry_after is not None:
+                requested = retry_after(exc)
+                if requested is not None:
+                    delay = min(requested, policy.max_delay_s)
             if on_retry is not None:
                 on_retry(attempt, exc, delay)
             sleep(delay)

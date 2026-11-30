@@ -214,8 +214,12 @@ class ScanService:
         # ServiceAnalyzer exposes `.executor` (ExecutorClient) and `.model` (with `.health`);
         # the mock backend has neither, so getattr keeps this backend-agnostic.
         executor = getattr(self.analyzer, "executor", None)
-        if executor is not None and callable(getattr(executor, "health", None)):
-            checks.append(self._probe("executor", executor.health))
+        if executor is not None:
+            # Prefer the no-retry probe so a down Executor fails readiness fast, not after
+            # the full retry/backoff schedule; fall back to health() for any stub without it.
+            probe = getattr(executor, "health_once", None) or getattr(executor, "health", None)
+            if callable(probe):
+                checks.append(self._probe("executor", probe))
         model = getattr(self.analyzer, "model", None)
         model_health = getattr(model, "health", None)
         if callable(model_health):

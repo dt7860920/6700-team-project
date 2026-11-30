@@ -28,7 +28,7 @@ from ono.executor.client import (
 )
 from ono.metrics import build_metrics
 from ono.models import ReadinessCheck, ReadyResponse
-from ono.retry import RetryPolicy, retry_call
+from ono.retry import RetryPolicy, parse_retry_after, retry_call
 from ono.service import ScanService
 from ono.store import InMemoryScanStore
 from ono.targets import get_registry
@@ -155,6 +155,64 @@ def test_retry_call_does_not_retry_when_predicate_is_false() -> None:
     assert calls["n"] == 1
 
 
+def test_parse_retry_after_delta_seconds_and_garbage() -> None:
+    assert parse_retry_after("2") == 2.0
+    assert parse_retry_after("0") == 0.0
+    assert parse_retry_after(None) is None
+    assert parse_retry_after("") is None
+    assert parse_retry_after("soon") is None  # unparseable -> fall back to backoff
+
+
+def test_parse_retry_after_http_date() -> None:
+    # A date in the past clamps to 0; a future one is a positive number of seconds.
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 0.0
+    assert parse_retry_after("Fri, 01 Jan 2100 00:00:00 GMT") > 0.0
+
+
+def test_retry_call_honors_retry_after_over_backoff() -> None:
+    slept: list[float] = []
+    calls = {"n": 0}
+
+    def flaky() -> str:
+        calls["n"] += 1
+        if calls["n"] < 2:
+            raise ValueError("rate limited")
+        return "ok"
+
+    # max_delay_s is generous so the server's 2s is honored exactly, not clamped.
+    policy = RetryPolicy(max_attempts=3, base_delay_s=0.0, max_delay_s=30.0)
+    out = retry_call(
+        flaky,
+        retry_on=lambda e: isinstance(e, ValueError),
+        policy=policy,
+        retry_after=lambda _e: 2.0,
+        sleep=slept.append,
+    )
+    assert out == "ok"
+    assert slept == [2.0]  # honored the Retry-After, not the (0.0) backoff
+
+
+def test_retry_after_is_capped_at_max_delay() -> None:
+    slept: list[float] = []
+    calls = {"n": 0}
+
+    def flaky() -> str:
+        calls["n"] += 1
+        if calls["n"] < 2:
+            raise ValueError("rate limited")
+        return "ok"
+
+    policy = RetryPolicy(max_attempts=3, base_delay_s=0.0, max_delay_s=3.0)
+    retry_call(
+        flaky,
+        retry_on=lambda e: isinstance(e, ValueError),
+        policy=policy,
+        retry_after=lambda _e: 600.0,  # a hostile hour-long header must not block a worker
+        sleep=slept.append,
+    )
+    assert slept == [3.0]  # bounded by max_delay_s
+
+
 # ---------------------------------------------------------------------------
 # Model client retries (chat completions have no side effects -> any transient is retried)
 # ---------------------------------------------------------------------------
@@ -197,6 +255,21 @@ def test_model_client_does_not_retry_4xx() -> None:
     with pytest.raises(ModelError):
         client.chat([{"role": "user", "content": "x"}])
     assert attempts["n"] == 1  # a 4xx is permanent: no retry
+
+
+def test_model_client_retries_429_rate_limit() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 2:
+            return httpx.Response(429, headers={"Retry-After": "0"}, text="rate limited")
+        return httpx.Response(200, json=_CHAT_OK)
+
+    client = _model_client(httpx.MockTransport(handler))
+    reply = client.chat([{"role": "user", "content": "x"}])
+    assert reply.text == "hi"
+    assert attempts["n"] == 2  # a 429 (with Retry-After) is retried, not treated as permanent
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +330,33 @@ def test_executor_retries_connection_error_for_any_method() -> None:
 
     client = _executor_client(httpx.MockTransport(handler))
     # A POST, but a pure connection failure never reached the server -> safe to retry.
+    result = client.read_file("sbx_1", "app.py")
+    assert result.content == "x"
+    assert attempts["n"] == 2
+
+
+def test_executor_retries_429_on_non_idempotent_post() -> None:
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 2:
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={"detail": "slow down"})
+        return httpx.Response(
+            200,
+            json={
+                "path": "app.py",
+                "content": "x",
+                "start_line": 1,
+                "end_line": 1,
+                "size_bytes": 1,
+                "truncated": False,
+            },
+        )
+
+    client = _executor_client(httpx.MockTransport(handler))
+    # 429 = the server rejected the request before acting on it -> safe to retry even a POST,
+    # unlike a 5xx (see test_executor_does_not_retry_non_idempotent_post_on_503).
     result = client.read_file("sbx_1", "app.py")
     assert result.content == "x"
     assert attempts["n"] == 2

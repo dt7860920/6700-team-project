@@ -32,7 +32,7 @@ import httpx
 from loguru import logger
 
 from ono.config import AgentToolProtocol, Settings
-from ono.retry import RetryPolicy, retry_call
+from ono.retry import RetryPolicy, parse_retry_after, retry_call
 
 if TYPE_CHECKING:
     from ono.metrics import Metrics
@@ -56,7 +56,7 @@ MAX_REPLY_CHARS = 20_000  # anything longer is not a tool call or a verdict; cut
 # Ephemeral HTTP statuses worth another try: a chat-completions call has no side effect, so
 # a transient gateway/overload answer can be safely re-sent. A 4xx (bad request, no such
 # model, tools rejected) is permanent and never retried.
-_RETRY_STATUSES = frozenset({502, 503, 504})
+_RETRY_STATUSES = frozenset({429, 502, 503, 504})
 # Three tries over ~a second of jittered backoff: rides out a vLLM/Ollama restart or a brief
 # 503 without noticeably lengthening a scan when the endpoint is simply down.
 _MODEL_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.25, max_delay_s=4.0)
@@ -67,7 +67,15 @@ class ModelError(RuntimeError):
 
 
 class _TransientModelError(ModelError):
-    """An ephemeral failure (transport error or 502/503/504) that is safe to retry."""
+    """An ephemeral failure (transport error, 429 rate-limit, or 502/503/504) safe to retry.
+
+    ``retry_after`` carries the server's requested wait (seconds, parsed from a ``Retry-After``
+    header) when one was given, so the retry loop can honour it instead of its own backoff.
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class BudgetExhaustedError(ModelError):
@@ -274,6 +282,7 @@ class ModelClient:
             retry_on=lambda exc: isinstance(exc, _TransientModelError),
             policy=self._retry,
             on_retry=self._log_retry,
+            retry_after=lambda exc: getattr(exc, "retry_after", None),
         )
         if not response.is_success:
             raise ModelError(
@@ -301,7 +310,8 @@ class ModelClient:
             ) from exc
         if response.status_code in _RETRY_STATUSES:
             raise _TransientModelError(
-                f"model endpoint returned {response.status_code}: {response.text[:300]}"
+                f"model endpoint returned {response.status_code}: {response.text[:300]}",
+                retry_after=parse_retry_after(response.headers.get("retry-after")),
             )
         return response
 
