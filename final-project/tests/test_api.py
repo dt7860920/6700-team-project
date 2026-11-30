@@ -165,6 +165,16 @@ def test_scan_options_are_validated(client: TestClient) -> None:
     assert r.status_code == 422
 
 
+def test_snippet_scan_without_code_is_rejected(client: TestClient) -> None:
+    """Issue #28: a snippet scan with nothing to scan must be rejected, not run to 'done'."""
+    missing = client.post("/scans", json={"target_id": "snippet"})
+    assert missing.status_code == 422
+    assert "options.snippet" in missing.text
+
+    blank = client.post("/scans", json={"target_id": "snippet", "options": {"snippet": "   \n"}})
+    assert blank.status_code == 422
+
+
 def test_openapi_documents_the_endpoints(client: TestClient) -> None:
     paths = client.get("/openapi.json").json()["paths"]
     for p in (

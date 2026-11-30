@@ -31,6 +31,16 @@ Rung = Annotated[
 ]
 
 
+UNVERIFIED_CONFIDENCE_CAP = 0.8
+"""Ceiling on ``Finding.confidence`` while a finding is unproven (``verified=False``).
+
+A model-asserted finding (rung 1-2) has not been proven in the sandbox, so it must never
+report full certainty: reporting ``1.0`` on something the verifier never reached misled
+users (issue #30). Only a verifier-PROVEN finding (``verified=True``) may report confidence
+above this cap; everything below rung 3 is clamped to it.
+"""
+
+
 def utcnow() -> datetime:
     return datetime.now(tz=UTC)
 
@@ -101,6 +111,13 @@ class ScanRequest(BaseModel):
     def validate_source(self) -> Self:
         if (self.target_id is None) == (self.repo_url is None):
             raise ValueError("provide exactly one of target_id or repo_url")
+        if self.target_id == "snippet" and not (self.options.snippet or "").strip():
+            # Issue #28: a snippet scan with nothing to scan used to be accepted (202) and
+            # finish 'done' with 0 findings and an empty message - indistinguishable from a
+            # clean scan of real code. Reject it at the boundary instead.
+            raise ValueError(
+                "target_id 'snippet' requires non-empty source code in options.snippet"
+            )
         if self.repo_url is not None:
             if not self.authorized_to_scan:
                 raise ValueError("confirm that you are allowed to scan this public repository")
@@ -272,6 +289,18 @@ class Finding(BaseModel):
         default=None,
         description="The graded verifier's record (None when the verifier did not run).",
     )
+
+    @model_validator(mode="after")
+    def _cap_unverified_confidence(self) -> Self:
+        """An unproven finding may not claim near-certain confidence (issue #30).
+
+        The verifier sets ``verified=True`` only when it PROVED the finding in the sandbox;
+        until then ``confidence`` is a model assertion and is clamped to
+        :data:`UNVERIFIED_CONFIDENCE_CAP` so it never reads as ``1.0``.
+        """
+        if not self.verified and self.confidence > UNVERIFIED_CONFIDENCE_CAP:
+            self.confidence = UNVERIFIED_CONFIDENCE_CAP
+        return self
 
     @property
     def location(self) -> str:
