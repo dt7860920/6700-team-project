@@ -380,6 +380,12 @@ def _curl_setopt_url(call: Expr) -> bool:
     return len(call.args) >= 2 and "CURLOPT_URL" in call.args[1].text
 
 
+def _redirect_header(call: Expr) -> bool:
+    """``header("Location: " . $url)`` - a redirect header (CWE-601 open redirect), as opposed
+    to ``header("Content-Type: ...")`` and the other response headers ``header`` also sets."""
+    return bool(call.args) and "location" in call.args[0].text.lower()
+
+
 # ---------------------------------------------------------------------------
 # Sinks
 # ---------------------------------------------------------------------------
@@ -736,11 +742,15 @@ SINK_RULES: tuple[SinkRule, ...] = (
     # -- CWE-502 unsafe deserialization -----------------------------------------------
     SinkRule("CWE-502", "unsafe-deserialization", PHP, ("unserialize",)),
     # -- CWE-918 SSRF (taint-gated) ----------------------------------------------------
+    # ``file_get_contents`` is deliberately NOT here: on a local path it is path traversal
+    # (CWE-22, the rule above), and emitting both CWE-22 *and* CWE-918 for one call mis-labels
+    # the far more common filesystem use as SSRF (the pygoat ssrf-lab / DVWA view_* mix-up).
+    # A URL-fetch via the HTTP stream wrapper is caught through ``curl_exec`` / ``fsockopen``.
     SinkRule(
         "CWE-918",
         "request-url-from-input",
         PHP,
-        ("file_get_contents", "curl_exec"),
+        ("curl_exec", "fsockopen", "stream_socket_client"),
         arg="any",
         severity="WARNING",
         require_taint=True,
@@ -762,6 +772,62 @@ SINK_RULES: tuple[SinkRule, ...] = (
         PHP,
         ("echo", "print", "printf", "vprintf"),
         arg="any",
+        severity="WARNING",
+        require_taint=True,
+    ),
+    # -- CWE-601 open redirect (``header("Location: " . $url)``; taint-gated) ----------
+    SinkRule(
+        "CWE-601",
+        "open-redirect-from-input",
+        PHP,
+        ("header",),
+        arg="any",
+        severity="WARNING",
+        require_taint=True,
+        condition=_redirect_header,
+    ),
+    # -- CWE-434 unrestricted file upload (dest/name derived from $_FILES; taint-gated) -
+    SinkRule(
+        "CWE-434",
+        "unrestricted-file-upload",
+        PHP,
+        ("move_uploaded_file",),
+        arg="any",
+        severity="WARNING",
+        require_taint=True,
+    ),
+    # == XXE (CWE-611): XML parsed with external entities resolved; taint-gated ========
+    SinkRule(
+        "CWE-611",
+        "xml-parsed-with-external-entities",
+        PY,
+        (
+            "lxml.etree.fromstring",
+            "lxml.etree.parse",
+            "lxml.etree.XML",
+            "etree.fromstring",
+            "etree.parse",
+            "etree.XML",
+            "xml.dom.minidom.parse",
+            "xml.dom.minidom.parseString",
+            "xml.dom.pulldom.parse",
+            "xml.dom.pulldom.parseString",
+            "xml.sax.parse",
+            "xml.sax.parseString",
+            "minidom.parse",
+            "minidom.parseString",
+            "pulldom.parse",
+            "pulldom.parseString",
+            "parseString",
+        ),
+        severity="WARNING",
+        require_taint=True,
+    ),
+    SinkRule(
+        "CWE-611",
+        "xml-parsed-with-external-entities",
+        JS,
+        ("libxmljs.parseXmlString", "libxmljs.parseXml", ".parseXmlString", ".parseXml"),
         severity="WARNING",
         require_taint=True,
     ),

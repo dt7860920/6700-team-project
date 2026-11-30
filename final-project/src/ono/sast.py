@@ -406,6 +406,52 @@ def cap_queue(candidates: Sequence[Candidate], max_candidates: int) -> list[Cand
     return [c for i, c in enumerate(candidates) if i in keep]
 
 
+def diversity_group(file: str, cwe: str) -> tuple[str, str]:
+    """The bucket a candidate competes in for queue slots: ``(CWE class, directory)``.
+
+    A target like DVWA has one vulnerability class (SQL injection, ``mysqli_query``) repeated
+    across dozens of files; left in a flat priority sort the alphabetically-earliest of them
+    fill every slot and crowd out the command-injection / file-inclusion / redirect pages that
+    the cap can no longer reach. Grouping by ``(cwe, directory)`` lets :func:`diversify`
+    round-robin across classes *and* areas so each distinct kind of bug in each distinct area
+    gets a slot before any one of them takes a second.
+    """
+    directory = file.rsplit("/", 1)[0] if "/" in file else ""
+    return (cwe, directory)
+
+
+def diversify(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """Re-order an already priority-sorted queue round-robin across :func:`diversity_group`
+    buckets, so a later ``max_candidates`` cut keeps a spread of vulnerability classes and
+    areas instead of many near-duplicate hits from one class in one directory.
+
+    Input order is the authority: a bucket keeps its members in the order given (so the
+    highest-priority sink of each class/area is that bucket's representative), and the buckets
+    themselves are visited in the order their first member appears (so a reachable, high-severity
+    bucket is served before a weaker one). The result is a stable permutation - no candidate is
+    dropped here; the cap, applied afterwards, is what bounds the queue.
+    """
+    buckets: dict[tuple[str, str], list[Candidate]] = {}
+    order: list[tuple[str, str]] = []
+    for c in candidates:
+        key = diversity_group(c.file, c.cwe_hint)
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(c)
+    out: list[Candidate] = []
+    depth = 0
+    remaining = len(candidates)
+    while remaining:
+        for key in order:
+            members = buckets[key]
+            if depth < len(members):
+                out.append(members[depth])
+                remaining -= 1
+        depth += 1
+    return out
+
+
 def pattern_rules_for(file: str) -> tuple[PatternRule, ...]:
     """The fallback's pattern table for ``file`` (relative path); empty when none applies."""
     name = file.rsplit("/", 1)[-1]
@@ -940,7 +986,9 @@ def shortlist(
     unique = dedupe(candidates)
     if len(unique) > max_candidates:
         log.info("sast: trimming %d candidate(s) to max_candidates=%d", len(unique), max_candidates)
-        unique = cap_queue(unique, max_candidates)
+        # Round-robin across vulnerability class + area before the cut so one flooding class
+        # (e.g. a SQL sink repeated across many files) cannot evict every other sink class.
+        unique = cap_queue(diversify(unique), max_candidates)
     return Shortlist(
         candidates=unique, engine=engine, note=note, dropped=dropped, degraded=degraded
     )

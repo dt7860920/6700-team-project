@@ -123,19 +123,46 @@ def test_php_sink_families_map_to_the_right_cwe(source: str, cwe: str) -> None:
 
 
 def test_php_path_and_ssrf_sinks_are_taint_gated() -> None:
-    # file_get_contents on attacker input is both path (CWE-22) and SSRF (CWE-918);
-    # a constant argument fires neither (taint-gated).
+    # ``file_get_contents`` on attacker input is path traversal (CWE-22) only: a local-file
+    # read is not SSRF, so it no longer also emits CWE-918 (mis-labelling the common
+    # filesystem use). SSRF is reported for the URL-fetch primitives (``curl_exec``).
+    # A constant argument fires neither (taint-gated).
     module = _php(
         """
         <?php
         file_get_contents($_GET['u']);
         file_get_contents("/etc/config");
+        curl_exec($_GET['u']);
         """
     )
     assert _hits(module) == [
         ("app.php", 3, "CWE-22", "tainted"),
-        ("app.php", 3, "CWE-918", "tainted"),
+        ("app.php", 5, "CWE-918", "tainted"),
     ]
+
+
+def test_php_open_redirect_header_is_a_sink() -> None:
+    # ``header("Location: " . $input)`` is CWE-601; a non-redirect header is not a sink.
+    module = _php(
+        """
+        <?php
+        header("Location: " . $_GET['redirect']);
+        header("Content-Type: " . $_GET['ct']);
+        """
+    )
+    assert _hits(module) == [("app.php", 3, "CWE-601", "tainted")]
+
+
+def test_php_move_uploaded_file_is_an_upload_sink() -> None:
+    # A destination/name derived from $_FILES is an unrestricted-upload sink (CWE-434).
+    module = _php(
+        """
+        <?php
+        $dest = "uploads/" . basename($_FILES['f']['name']);
+        move_uploaded_file($_FILES['f']['tmp_name'], $dest);
+        """
+    )
+    assert ("app.php", 4, "CWE-434", "tainted") in _hits(module)
 
 
 def test_php_backtick_operator_is_a_shell_sink() -> None:

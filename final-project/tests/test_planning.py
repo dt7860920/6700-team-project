@@ -50,6 +50,22 @@ def _hits(module: Any) -> list[tuple[str, int, str, str]]:
     return sorted(out)
 
 
+def test_python_xxe_parser_on_tainted_input_is_a_sink() -> None:
+    # XML parsed from attacker input resolves external entities (CWE-611); a constant is safe.
+    module = _py(
+        """
+        from lxml import etree
+        from flask import request
+        @app.route("/x")
+        def x():
+            etree.fromstring(request.data)
+            etree.fromstring("<a/>")
+        """
+    )
+    assert ("app.py", 6, "CWE-611", "tainted") in _hits(module)
+    assert not any(cwe == "CWE-611" and line == 7 for _f, line, cwe, _s in _hits(module))
+
+
 # ---------------------------------------------------------------------------
 # Python front-end
 # ---------------------------------------------------------------------------
@@ -365,6 +381,34 @@ def test_union_adds_reachable_sinks_sast_missed_and_honours_the_cap(tmp_path: Pa
     capped = threat_map(tmp_path, sast_only, max_candidates=1)
     assert [c.line for c in capped.queue] == [7] and capped.cut == 1
     assert "1 cut by max_candidates" in capped.summary()
+
+
+def test_queue_diversifies_classes_so_a_flooding_cwe_keeps_breadth(tmp_path: Path) -> None:
+    # Three SQL sinks and one command-injection sink, all reachable in one handler. A flat
+    # priority sort keeps the two earliest (both SQL) under a cap of 2 and evicts the command
+    # injection; diversification keeps one of each class instead.
+    (tmp_path / "app.py").write_text(
+        textwrap.dedent(
+            """
+            from flask import request
+            @app.route("/x")
+            def x():
+                cur.execute("SELECT 1 WHERE a=" + request.args["a"])
+                cur.execute("SELECT 2 WHERE b=" + request.args["b"])
+                cur.execute("SELECT 3 WHERE c=" + request.args["c"])
+                os.system("ls " + request.args["d"])
+            """
+        )
+    )
+    full = threat_map(tmp_path, [], max_candidates=20)
+    assert [(c.line, c.cwe_hint) for c in full.queue] == [
+        (5, "CWE-89"),
+        (8, "CWE-78"),  # round-robined ahead of the 2nd and 3rd SQL sink
+        (6, "CWE-89"),
+        (7, "CWE-89"),
+    ]
+    capped = threat_map(tmp_path, [], max_candidates=2)
+    assert {c.cwe_hint for c in capped.queue} == {"CWE-89", "CWE-78"} and capped.cut == 2
 
 
 def test_one_hop_links_a_caller_to_a_helper_sink(tmp_path: Path) -> None:

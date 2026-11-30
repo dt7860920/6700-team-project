@@ -23,6 +23,7 @@ import logging
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from itertools import groupby
 from pathlib import Path
 
 from ono.planning.catalog import (
@@ -39,7 +40,7 @@ from ono.planning.php_frontend import EXTENSIONS as PHP_EXTENSIONS
 from ono.planning.php_frontend import parse_php
 from ono.planning.python_frontend import parse_python
 from ono.planning.taint import Evidence, FunctionTaint, Hop, SinkHit, analyze_module
-from ono.sast import Candidate, cap_queue, rank
+from ono.sast import Candidate, cap_queue, diversify, rank
 
 log = logging.getLogger(__name__)
 
@@ -463,7 +464,14 @@ def threat_map(
     queue.sort(
         key=lambda item: (item[0], *rank(item[1]), item[1].file, item[1].line, item[1].cwe_hint)
     )
-    ordered = [c for _tier, c in queue]
+    # Within each reachability tier, round-robin across (CWE, directory) so the cap keeps a
+    # spread of vulnerability classes and areas: a reachable command-injection or file-inclusion
+    # sink is no longer evicted by a crowd of same-class SQL sinks from alphabetically-earlier
+    # files (the DVWA 0/9 failure). Tiers stay ordered - a reachable sink never falls behind a
+    # weaker (param / in-entry / constant) one - and severity ordering survives as bucket order.
+    ordered: list[Candidate] = []
+    for _tier, items in groupby(queue, key=lambda item: item[0]):
+        ordered.extend(diversify([c for _t, c in items]))
     if len(ordered) > max_candidates:
         result.cut = len(ordered) - max_candidates
         ordered = cap_queue(ordered, max_candidates)
