@@ -1,15 +1,12 @@
-import { useCallback, useRef, useState } from "react";
 import type { InfoResponse, SourceCheck, TargetSummary } from "../api/types";
 import { Logo } from "./Logo";
 
-// The one scan-entry surface has exactly three modes (issue: "5 different ways
-// to run a scan"). They map 1:1 onto what POST /scans accepts:
-//   example → { target_id }                         (an allowlisted target)
-//   git     → { repo_url, authorized_to_scan }      (a public GitHub repo)
-//   snippet → { target_id: "snippet", options.snippet }
-// The backend has no codebase-upload endpoint, so there is no "upload" mode;
-// pasting / attaching a single Python file feeds the snippet mode instead.
-export type ScanMode = "example" | "git" | "snippet";
+// The one scan-entry surface has two modes, chosen from the Source dropdown.
+// They map 1:1 onto what POST /scans accepts:
+//   example → { target_id }                    (an allowlisted demo target)
+//   git     → { repo_url, authorized_to_scan }  (a public GitHub repo)
+// The backend has no codebase-upload endpoint, so there is no upload mode.
+export type ScanMode = "example" | "git";
 
 interface Props {
   mode: ScanMode;
@@ -17,8 +14,6 @@ interface Props {
   targets: TargetSummary[];
   selected: string | null;
   onSelect: (id: string) => void;
-  snippet: string;
-  onSnippet: (code: string) => void;
   repoUrl: string;
   onRepoUrl: (value: string) => void;
   repoCheck: SourceCheck | null;
@@ -32,12 +27,9 @@ interface Props {
   info: InfoResponse | null;
 }
 
-const MAX_SNIPPET = 20_000; // matches ScanOptions.snippet max_length
-
-const MODES: { id: ScanMode; label: string; hint: string }[] = [
-  { id: "example", label: "Example target", hint: "Scan a pre-loaded demo target" },
-  { id: "git", label: "Git URL", hint: "Scan a public GitHub repository" },
-  { id: "snippet", label: "Code snippet", hint: "Paste or attach Python to analyze" },
+const MODES: { id: ScanMode; label: string }[] = [
+  { id: "example", label: "Example target" },
+  { id: "git", label: "Git repository URL" },
 ];
 
 export function Composer({
@@ -46,8 +38,6 @@ export function Composer({
   targets,
   selected,
   onSelect,
-  snippet,
-  onSnippet,
   repoUrl,
   onRepoUrl,
   repoCheck,
@@ -60,63 +50,20 @@ export function Composer({
   busy,
   info,
 }: Props) {
-  const [dragging, setDragging] = useState(false);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  // Example targets only — the "snippet" pseudo-target has its own mode and is
-  // never shown in the example dropdown.
+  // Example targets only — any "snippet" pseudo-target the backend lists is not a scannable demo.
   const exampleTargets = targets.filter((t) => t.target_id !== "snippet");
   const current = exampleTargets.find((t) => t.target_id === selected) ?? null;
   const repoScanningAvailable = info?.model_backend === "service";
-
-  const readFile = useCallback(
-    (file: File) => {
-      if (!file.name.toLowerCase().endsWith(".py")) {
-        setFileError("Only Python source files can be attached as a snippet.");
-        return;
-      }
-      if (file.size > MAX_SNIPPET) {
-        setFileError("Python snippet files must be 20 KB or smaller.");
-        return;
-      }
-      setFileError(null);
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = String(reader.result);
-        if (text.length > MAX_SNIPPET) {
-          setFileError("Python snippet files must be 20,000 characters or fewer.");
-          return;
-        }
-        onMode("snippet");
-        onSnippet(text);
-      };
-      reader.onerror = () => setFileError("Could not read that Python file.");
-      reader.readAsText(file);
-    },
-    [onMode, onSnippet],
-  );
-
-  const onDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    if (mode !== "snippet") return;
-    const file = e.dataTransfer.files?.[0];
-    if (file) readFile(file);
-  };
 
   const canAnalyze =
     !busy &&
     (mode === "example"
       ? !!current
-      : mode === "git"
-        ? repoScanningAvailable && !!repoCheck?.scan_ready && authorizedToScan
-        : snippet.trim().length > 0);
+      : repoScanningAvailable && !!repoCheck?.scan_ready && authorizedToScan);
 
   return (
     <div className="mx-auto w-full max-w-2xl">
-      {/* greeting — describes what this deployment actually does, so the header
-          never promises a capability the cards say is off (issue #58). */}
+      {/* greeting — describes what this deployment actually does. */}
       <div className="mb-5 text-center">
         <div className="mb-2 flex items-center justify-center gap-3">
           <Logo size={26} className="text-clay" />
@@ -128,46 +75,28 @@ export function Composer({
         </p>
       </div>
 
-      {/* One card, one primary action. The segmented control picks the source;
+      {/* One card, one primary action. The Source dropdown picks what to scan;
           the body below changes with it. */}
-      <div
-        className={`rounded-[22px] border bg-card shadow-card transition ${
-          dragging ? "border-clay ring-2 ring-clay/30" : "border-border"
-        }`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          if (mode === "snippet") setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={onDrop}
-      >
-        {/* segmented control */}
-        <div
-          role="tablist"
-          aria-label="Scan source"
-          className="flex gap-1 rounded-t-[22px] border-b border-border bg-sand/60 p-1.5"
-        >
-          {MODES.map((m) => {
-            const active = mode === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                title={m.hint}
-                onClick={() => onMode(m.id)}
-                disabled={busy}
-                className={`flex-1 rounded-[14px] px-3 py-1.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                  active
-                    ? "bg-card text-ink shadow-card"
-                    : "text-muted hover:text-ink"
-                }`}
-              >
+      <div className="rounded-[22px] border border-border bg-card shadow-card">
+        {/* source selector */}
+        <div className="flex items-center gap-3 rounded-t-[22px] border-b border-border bg-sand/60 px-5 py-3">
+          <label htmlFor="scan-source" className="text-sm font-medium text-muted">
+            Source
+          </label>
+          <select
+            id="scan-source"
+            aria-label="Scan source"
+            value={mode}
+            onChange={(e) => onMode(e.target.value as ScanMode)}
+            disabled={busy}
+            className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-sm font-medium text-ink transition disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {MODES.map((m) => (
+              <option key={m.id} value={m.id}>
                 {m.label}
-              </button>
-            );
-          })}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* body */}
@@ -295,38 +224,6 @@ export function Composer({
               )}
             </div>
           )}
-
-          {mode === "snippet" && (
-            <div className="space-y-2">
-              <textarea
-                className="h-32 w-full resize-none rounded-lg border border-border bg-white px-3 py-2 font-mono text-[13px] text-ink placeholder:text-faint focus:border-clay focus:outline-none"
-                placeholder={dragging ? "Drop a .py file to analyze…" : "Paste Python code to analyze…"}
-                value={snippet}
-                onChange={(e) => onSnippet(e.target.value.slice(0, MAX_SNIPPET))}
-                disabled={busy}
-              />
-              <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  className="btn-ghost px-3 py-1.5 text-xs"
-                  onClick={() => fileRef.current?.click()}
-                  disabled={busy}
-                  title="Attach a Python snippet file, up to 20 KB"
-                >
-                  ＋ Attach .py file
-                </button>
-                <span className="font-mono text-xs text-faint">
-                  {snippet.length.toLocaleString()} / {MAX_SNIPPET.toLocaleString()}
-                </span>
-              </div>
-              <p className="text-xs text-muted">
-                Python snippets only · 20,000 characters max · attached files must be .py and 20 KB or smaller.
-              </p>
-              {fileError && (
-                <p role="alert" className="text-sm text-sev-critical">{fileError}</p>
-              )}
-            </div>
-          )}
         </div>
 
         {/* footer row — one primary action */}
@@ -355,18 +252,6 @@ export function Composer({
           <span className="font-mono">{info.model_backend} backend</span>
         </p>
       )}
-
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".py,text/x-python"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) readFile(file);
-          e.target.value = "";
-        }}
-      />
     </div>
   );
 }

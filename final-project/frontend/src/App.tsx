@@ -27,7 +27,6 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mode, setMode] = useState<ScanMode>("example");
   const [selected, setSelected] = useState<string | null>(null);
-  const [snippet, setSnippet] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
   const [repoCheck, setRepoCheck] = useState<SourceCheck | null>(null);
   const [repoChecking, setRepoChecking] = useState(false);
@@ -101,12 +100,10 @@ export default function App() {
   const busy = scan.phase === "starting" || scan.phase === "running";
 
   const onAnalyze = async () => {
-    // One of exactly three backend-supported shapes, chosen by the active mode.
+    // One of the backend-supported shapes, chosen by the active mode.
     let body;
     if (mode === "git") {
       body = { repo_url: repoUrl, authorized_to_scan: authorizedToScan };
-    } else if (mode === "snippet") {
-      body = { target_id: "snippet", options: { snippet } };
     } else {
       if (!selected) return;
       body = { target_id: selected };
@@ -168,8 +165,6 @@ export default function App() {
                 targets={targets}
                 selected={selected}
                 onSelect={setSelected}
-                snippet={snippet}
-                onSnippet={setSnippet}
                 repoUrl={repoUrl}
                 onRepoUrl={onRepoUrl}
                 repoCheck={repoCheck}

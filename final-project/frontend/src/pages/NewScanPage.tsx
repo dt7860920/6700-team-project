@@ -7,8 +7,6 @@ interface Props {
   targets: TargetSummary[];
   selected: string | null;
   onSelect: (id: string) => void;
-  snippet: string;
-  onSnippet: (code: string) => void;
   repoUrl: string;
   onRepoUrl: (value: string) => void;
   repoCheck: SourceCheck | null;
