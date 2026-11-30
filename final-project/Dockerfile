@@ -12,7 +12,10 @@
 # Vite writes to ../src/ono/webui/static (see frontend/vite.config.ts), so with
 # WORKDIR /app/frontend the output lands at /app/src/ono/webui/static, matching
 # the repo layout. The final image copies just that directory.
-FROM node:20-bookworm-slim AS frontend
+# Base images are pinned by digest (tag + @sha256): a tag can be re-pointed, a digest cannot,
+# so every build - local, CI, release - resolves the identical bytes. To bump, look up the new
+# digest (`docker buildx imagetools inspect <image>:<tag>`) and replace both the tag and sha.
+FROM node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS frontend
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -20,7 +23,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---- Application image ------------------------------------------------------
-FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS base
+FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim@sha256:531f855bda2c73cd6ef67d56b733b357cea384185b3022bd09f05e002cd144ca AS base
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

@@ -12,11 +12,14 @@ Secrets (``model_service_api_key``, ``executor_token``, ``github_oauth_client_se
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
+from loguru import logger
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -787,10 +790,76 @@ def get_settings() -> Settings:
     return Settings()
 
 
+# ---------------------------------------------------------------------------
+# Structured logging (loguru) - plan §10 logging hygiene
+# ---------------------------------------------------------------------------
+#
+# The app logs ONE JSON object per line (loguru ``serialize=True``) to stderr, so a log
+# shipper (or ``docker logs | jq``) gets machine-readable records with a stable shape.
+# A request-scoped id (set by the API middleware, see ono/api.py) rides along on every
+# record emitted while handling that request, so a line can be traced back to its request
+# and returned to the client in the ``X-Request-Id`` header.
+#
+# Hygiene (plan §10): ``diagnose=False`` / ``backtrace=False`` keep variable values and
+# full frames OUT of serialized tracebacks - a traceback must never carry a secret, target
+# source, a file path or a model answer. Callers follow the same rule: log identifiers and
+# counts (scan id, target id, token totals), never code, prompts, answers or file contents.
+
+request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("ono_request_id", default="-")
+"""Request-scoped correlation id. ``"-"`` outside a request (startup, background workers)."""
+
+_logging_configured = False
+
+
+class _InterceptHandler(logging.Handler):
+    """Route records from the stdlib ``logging`` tree into loguru.
+
+    Every module keeps its idiomatic ``log = logging.getLogger(__name__)``; this handler is
+    installed on the root logger so those records - and the stdlib loggers of libraries we
+    run under (uvicorn, httpx, ...) - are emitted through loguru's single JSON sink instead
+    of a second, differently-formatted stream. We do not touch any library's own logger
+    configuration (levels, propagation): only where the records come out changes.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            level: str | int = logger.level(record.levelname).name
+        except ValueError:
+            level = record.levelno
+        # Walk back to the frame that actually logged, so loguru reports the real call site.
+        frame: Any = logging.currentframe()
+        depth = 2
+        while frame is not None and frame.f_code.co_filename == logging.__file__:
+            frame = frame.f_back
+            depth += 1
+        logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
+
+
+def _inject_request_id(record: dict[str, Any]) -> None:
+    """loguru patcher: stamp the current request id onto every record's ``extra``."""
+    record["extra"].setdefault("request_id", request_id_var.get())
+
+
 def configure_logging(settings: Settings) -> None:
-    """Configure root logging once, from settings. Idempotent."""
-    logging.basicConfig(
+    """Point the app's logging at a single loguru JSON sink. Idempotent (first call wins).
+
+    Called from :func:`ono.api.create_app`; safe to call again (later calls are no-ops) so
+    building several apps in one process - as the test suite does - configures logging once.
+    """
+    global _logging_configured
+    if _logging_configured:
+        return
+    logger.remove()
+    logger.configure(patcher=_inject_request_id)  # type: ignore[arg-type]
+    logger.add(
+        sys.stderr,
         level=settings.log_level,
-        format="%(asctime)s %(levelname)-8s %(name)s - %(message)s",
-        force=False,
+        serialize=True,  # one JSON object per line
+        backtrace=False,  # no expanded frames in tracebacks ...
+        diagnose=False,  # ... and no variable values (plan §10: never leak secrets/code)
+        enqueue=False,  # thread-safe without a background thread (scans run on workers)
     )
+    # Install the bridge on the root logger so existing ``logging`` calls flow into loguru.
+    # ``force=True`` clears the default StreamHandler so records are not emitted twice.
+    logging.basicConfig(handlers=[_InterceptHandler()], level=settings.log_level, force=True)
+    _logging_configured = True

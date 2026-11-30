@@ -448,6 +448,29 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
 
 
+class ReadinessCheck(BaseModel):
+    """One dependency readiness probe."""
+
+    name: str = Field(description="What was probed, e.g. 'model' or 'executor'.")
+    ok: bool
+    detail: str = Field(default="", description="Why it is not ready (empty when ok).")
+
+
+class ReadyResponse(BaseModel):
+    """Readiness: are the backends this process needs reachable *right now*?
+
+    ``GET /ready`` answers **200** with ``ready=true`` when every check passes and **503**
+    with ``ready=false`` otherwise, so an orchestrator holds traffic until the model and the
+    sandbox Executor are reachable. Distinct from ``GET /health`` (liveness): the process can
+    be alive but not yet able to serve a scan. The mock backend reaches nothing external and
+    is always ready.
+    """
+
+    ready: bool
+    backend: str = Field(description="Active analyzer backend (mock | service | local).")
+    checks: list[ReadinessCheck] = Field(default_factory=list)
+
+
 class InfoResponse(BaseModel):
     """Non-secret runtime information."""
 

@@ -37,6 +37,7 @@ from ono.executor.models import (
     TestRunResult,
     TreeListing,
 )
+from ono.retry import RetryPolicy, retry_call
 
 __all__ = [
     "ExecutorAuthError",
@@ -56,6 +57,14 @@ _RUN_SLACK_S = 30.0  # request timeout for run() = command budget + this
 _PROVISION_DEFAULT_S = 300.0  # the server's default build budget (sandbox_deps_timeout_s)
 _PROVISION_SLACK_S = 240.0  # + two tar round-trips and the builder's start/teardown
 
+# Retrying ephemeral failures with jittered exponential backoff. Idempotency is respected
+# by _is_retriable(): a connection-level failure (the request never reached the server) is
+# retried for any method; a read timeout or a 502/503/504 - where a non-idempotent POST may
+# already have taken effect - is retried only for idempotent methods (GET/HEAD/DELETE).
+_EXECUTOR_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.2, max_delay_s=3.0)
+_RETRY_STATUSES = frozenset({502, 503, 504})
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
+
 
 class ExecutorError(RuntimeError):
     """Base class for every client failure."""
@@ -63,6 +72,10 @@ class ExecutorError(RuntimeError):
 
 class ExecutorUnavailableError(ExecutorError):
     """The Executor could not be reached (connection refused, DNS, read timeout)."""
+
+
+class _ConnectFailureError(ExecutorUnavailableError):
+    """Transport failure *before* the request reached the server (safe to retry any method)."""
 
 
 class ExecutorAuthError(ExecutorError):
@@ -97,6 +110,7 @@ class ExecutorClient:
         timeout_s: float = _DEFAULT_TIMEOUT_S,
         max_archive_bytes: int = 200_000_000,
         transport: httpx.BaseTransport | None = None,
+        retry_policy: RetryPolicy = _EXECUTOR_RETRY,
     ) -> None:
         if not token:
             msg = "ExecutorClient needs the executor token"
@@ -104,6 +118,7 @@ class ExecutorClient:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
         self.max_archive_bytes = max_archive_bytes
+        self._retry = retry_policy
         self._http = httpx.Client(
             base_url=self.base_url,
             headers={"Authorization": f"Bearer {token}", "User-Agent": "ono-executor-client"},
@@ -132,6 +147,44 @@ class ExecutorClient:
         timeout_s: float | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        idempotent = method.upper() in _IDEMPOTENT_METHODS
+
+        def attempt() -> httpx.Response:
+            return self._request_once(
+                method,
+                path,
+                json=json,
+                content=content,
+                params=params,
+                timeout_s=timeout_s,
+                headers=headers,
+            )
+
+        return retry_call(
+            attempt,
+            retry_on=lambda exc: _is_retriable(exc, idempotent=idempotent),
+            policy=self._retry,
+            on_retry=lambda n, exc, delay: log.warning(
+                "executor transient failure on %s %s (%s); retry %d in %.2fs",
+                method,
+                path,
+                exc,
+                n,
+                delay,
+            ),
+        )
+
+    def _request_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        content: bytes | None = None,
+        params: dict[str, str] | None = None,
+        timeout_s: float | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
         try:
             response = self._http.request(
                 method,
@@ -142,6 +195,9 @@ class ExecutorClient:
                 headers=headers,
                 timeout=timeout_s if timeout_s is not None else self.timeout_s,
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            # The request never left the client / never reached the server: retry any method.
+            raise _ConnectFailureError(f"executor unreachable on {method} {path}: {exc}") from exc
         except httpx.TimeoutException as exc:
             raise ExecutorUnavailableError(f"executor timed out on {method} {path}: {exc}") from exc
         except httpx.HTTPError as exc:
@@ -365,6 +421,24 @@ class SandboxHandle:
 
     def destroy(self) -> None:
         self.client.destroy(self.sandbox_id)
+
+
+def _is_retriable(exc: Exception, *, idempotent: bool) -> bool:
+    """Which failures :meth:`ExecutorClient._request` may retry.
+
+    A pure connection failure (:class:`_ConnectFailureError`) never reached the server, so it is
+    safe to retry whatever the method. A read timeout (:class:`ExecutorUnavailableError`) or
+    a gateway 502/503/504 (:class:`ExecutorRequestError`) might mean a non-idempotent request
+    already ran, so those are retried only for idempotent methods. Everything else - a 401,
+    404, 409, 413 or any other 4xx - is permanent and never retried.
+    """
+    if isinstance(exc, _ConnectFailureError):
+        return True
+    if isinstance(exc, ExecutorUnavailableError):
+        return idempotent
+    if isinstance(exc, ExecutorRequestError):
+        return idempotent and exc.status_code in _RETRY_STATUSES
+    return False
 
 
 def _detail(response: httpx.Response) -> str:

@@ -21,6 +21,11 @@ htmlcov/
 # Per-scan clone workspaces (service backend)
 .ono-workspace/
 
+# Durable state (SQLite scan store / knowledge memory), backups and the deploy ledger
+.ono-data/
+backups/
+deploy.log
+
 # Gradio
 .gradio/
 flagged/
