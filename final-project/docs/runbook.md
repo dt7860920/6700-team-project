@@ -20,7 +20,7 @@ plugin) and the repository at `~/6700-team-project/final-project`.
 | Floating IP | `149.165.154.115` (was `149.165.154.219`; look it up in [Exosphere](https://jetstream2.exosphere.app) if it changed again) |
 | Repo path | `~/6700-team-project/final-project` |
 | Live UI | `http://149.165.154.115:8080/ui/` |
-| Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:7b` |
+| Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:14b` (the committed `.env.example.service` ships `:7b` as a lighter default; the instance's `.env` sets `MODEL_NAME=qwen2.5-coder:14b` on its A100 — swapping the model is a one-line `.env` change) |
 
 Connect from your laptop:
 
@@ -97,7 +97,8 @@ docker compose ps
 ```bash
 curl -s http://localhost:8080/health                       # {"status":"ok"}
 curl -s http://localhost:8080/info | python3 -m json.tool  # model_backend etc., no secrets
-docker compose exec executor curl -s localhost:8081/health # {"docker":true, ...}
+# the Executor has no published port and the image has no curl, so check it from inside:
+docker compose exec executor python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8081/health').read().decode())"  # {"status":"ok","docker":true,...}
 ```
 
 *You should see:* `{"status":"ok"}`; `/info` shows the expected `model_backend`; the
@@ -114,7 +115,8 @@ SCAN=$(curl -s -X POST localhost:8080/scans -H 'content-type: application/json' 
 watch -n 2 "curl -s localhost:8080/scans/$SCAN | python3 -m json.tool | head -40"
 ```
 
-*You should see:* the golden path prints `GOLDEN PATH OK`; or the live record walks
+*You should see:* the golden path prints per-check `[PASS]` lines ending in `Golden path:
+GREEN`; or the live record walks
 `queued → running → done` with a growing `pipeline` array (`ingest → sast → plan →
 analyze → verify`). `status:"failed"` with a `message` means a dependency is missing —
 read the message, it is written to be actionable (e.g. `executor unreachable at …`).
@@ -131,7 +133,7 @@ git checkout main && git pull            # or: git checkout <branch> && git pull
 docker compose up -d --build             # rebuilds the image (incl. the React UI) and restarts
 docker compose ps                        # wait for both services "healthy"
 curl -s http://localhost:8080/health     # {"status":"ok"}
-curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git",{}))'
+curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git_commit"))'
 ```
 
 *You should see:* both services `healthy`, `/health` ok, and `/info`'s build badge (or the
@@ -165,7 +167,7 @@ git checkout <last-good-commit-or-tag>   # e.g. the merge commit before the bad 
 docker compose up -d --build
 docker compose ps                        # both healthy
 curl -s http://localhost:8080/health     # {"status":"ok"}
-curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git",{}))'
+curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git_commit"))'
 ```
 
 *You should see:* `/info` / the UI badge now showing the rolled-back commit, both services
@@ -191,7 +193,7 @@ durable and worth saving:
 |---|---|---|
 | `.env` (secrets) | `final-project/.env` | `EXECUTOR_TOKEN`, auth secrets, OAuth client secret — **not** in git |
 | Caddy certificates / ACME account | the `caddy_data` Docker volume | lose it and you re-issue certs and can hit Let's Encrypt rate limits |
-| Durable scan store (only if `SCAN_STORE=sqlite`) | the SQLite file under `WORKSPACE_DIR`'s parent / the configured path | scan history + the learning-loop substrate |
+| Durable scan store (only if `SCAN_STORE=sqlite`) | `<data_dir>/scans.sqlite3` — `data_dir` defaults to `.ono-data` (`DATA_DIR` in `.env`). Note: the default Compose app runs `read_only` with only a `/tmp` tmpfs, so to actually persist this you must mount a writable volume for `data_dir` first | scan history + the learning-loop substrate |
 | Agent trajectories (only if `AGENT_TRAJECTORY_DIR` set) | that directory | observability / learning data |
 
 ```bash
@@ -296,7 +298,7 @@ cd ~/6700-team-project/final-project
 docker compose up -d                      # restart:unless-stopped usually does this on boot
 docker compose ps                         # both healthy
 curl -s http://localhost:8080/health      # {"status":"ok"}
-docker compose exec executor curl -s localhost:8081/health   # {"docker":true}
+docker compose exec executor python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8081/health').read().decode())"   # {"status":"ok","docker":true,...}
 # service backend only — the model must be back too:
 systemctl is-active ollama && ollama list
 ```

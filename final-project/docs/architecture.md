@@ -6,7 +6,7 @@ inline). The [Deliverable 2 write-up](deliverable2.md) has the earlier process /
 stores, and every timeout labelled where it sits.
 
 > **Scope note.** ONO scans code *snapshots*, not live sites. The analyst and prover agents
-> run one frozen `qwen2.5-coder:7b`; the deterministic verifier, the orchestrator, the SAST
+> run one frozen `qwen2.5-coder:14b`; the deterministic verifier, the orchestrator, the SAST
 > shortlist, the threat map and the SCA are plain code. Everything that runs untrusted
 > target code does so inside a jailed, network-less Docker container spawned by the
 > Executor. Only the app port (`:8080`) is ever published.
@@ -44,7 +44,7 @@ flowchart TB
     end
 
     SCA["SCA — declared deps vs OSV.dev<br/>CVE/GHSA + malicious (MAL-), KEV/EPSS priority<br/>folded into results · never raises"]
-    MODEL["Model server (Ollama, host)<br/>qwen2.5-coder:7b · internal only"]
+    MODEL["Model server (Ollama, host)<br/>qwen2.5-coder:14b · internal only"]
 
     subgraph JAIL["🔒 Executor-spawned jail (per scan) — network_mode=none"]
         SBX["read-only PoC + patch + tests<br/>⏱ SANDBOX_CMD_TIMEOUT_S=300s/run · TTL 1800s"]
@@ -108,7 +108,7 @@ one privilege (the Docker socket) is, and what is published.
 flowchart TB
     USER["Users (browser)"]
     OSV["osv.dev (HTTPS)"]
-    OLLAMA["Ollama :11434<br/>host service · qwen2.5-coder:7b<br/>reached via host.docker.internal<br/>NOT in the security group"]
+    OLLAMA["Ollama :11434<br/>host service · qwen2.5-coder:14b<br/>reached via host.docker.internal<br/>NOT in the security group"]
 
     subgraph HOST["🖥️ One Jetstream2 instance — security group allows :8080 (and 80/443 with TLS)"]
 
