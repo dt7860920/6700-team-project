@@ -226,10 +226,9 @@ def test_repo_scan_end_to_end(repo: Target, workspace: Path) -> None:
     assert model.n_calls == 3 * 3  # planner + grep + verdict per candidate
     # the per-candidate planner saw the threat map's trace for the reachable sink
     first_planner_prompt = model.calls[0]["messages"][1]["content"]
-    assert (
-        "Threat map (static entry-point / data-flow analysis): reach = direct"
-        in first_planner_prompt
-    )
+    # Threat-map text is fenced as untrusted data now (issue #110); the content is preserved.
+    assert "Threat map (static entry-point / data-flow analysis):" in first_planner_prompt
+    assert "reach = direct" in first_planner_prompt
     assert "entry point: ANY /user -> app/views.py:12 user()" in first_planner_prompt
     threat_map = analyzer.last_threat_map
     assert threat_map is not None and [c.reach for c in threat_map.queue] == [

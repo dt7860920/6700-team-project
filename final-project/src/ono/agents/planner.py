@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from ono.agents.definitions import AgentDefinition
+from ono.agents.fencing import fence
 from ono.agents.model import CallBudget, ChatModel
 from ono.agents.protocol import extract_json_object
 from ono.agents.trajectory import Trajectory
@@ -114,16 +115,17 @@ def run_planner(
     trajectory: Trajectory,
 ) -> InvestigationPlan:
     """One model call; returns the parsed plan or :func:`default_plan` on unusable output."""
+    flagged = candidate.excerpt.strip()[:200]
     user = (
         "Flag:\n"
         f"  file: {candidate.file}\n"
         f"  line: {candidate.line}\n"
         f"  suspected CWE: {candidate.cwe_hint or 'unknown'}\n"
         f"  rule: {candidate.rule}\n"
-        f"  flagged code: {candidate.excerpt.strip()[:200] or '(see below)'}\n"
+        f"  flagged code: {fence(flagged) if flagged else '(see below)'}\n"
         f"{_threat_map_block(candidate)}\n"
         "Code around the flag (each line is 'N | code'):\n"
-        f"{window_text}\n\n"
+        f"{fence(window_text, label='code window')}\n\n"
         "Write the investigation plan as the JSON object described."
     )
     messages = [
@@ -155,13 +157,15 @@ def run_planner(
 def _threat_map_block(c: Candidate) -> str:
     if not c.reach:
         return ""
-    lines = [f"Threat map (static entry-point / data-flow analysis): reach = {c.reach}"]
+    # reach / entry / source / hops are repo-derived symbols -> fence them as data (issue #110).
+    lines = [f"reach = {c.reach}"]
     if c.entry:
-        lines.append(f"  entry point: {c.entry}")
+        lines.append(f"entry point: {c.entry}")
     if c.source:
-        lines.append(f"  source: {c.source}")
-    lines.extend(f"  hop: {hop}" for hop in c.path[:8])
-    return "\n".join(lines) + "\n"
+        lines.append(f"source: {c.source}")
+    lines.extend(f"hop: {hop}" for hop in c.path[:8])
+    body = fence("\n".join(lines), label="threat map")
+    return f"Threat map (static entry-point / data-flow analysis):\n{body}\n"
 
 
 def plan_from_dict(data: dict[str, Any], c: Candidate) -> InvestigationPlan:

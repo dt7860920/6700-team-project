@@ -23,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
+from ono.agents.fencing import FENCE_INSTRUCTION
 from ono.agents.tools import FIXER_TOOLS, PROVER_TOOLS, READ_TOOLS, TERMINAL_TOOLS, ToolSpec
 
 __all__ = ["ANALYST", "FIXER", "PLANNER", "PROVER", "AgentDefinition", "AgentRole"]
@@ -79,7 +80,7 @@ exist in the code you were shown. Respond ONLY with one JSON object, no prose, n
 
 PLANNER = AgentDefinition(
     role="planner",
-    system_prompt=_PLANNER_SYSTEM,
+    system_prompt=f"{_PLANNER_SYSTEM}\n{FENCE_INSTRUCTION}\n",
     tools=(),
     max_steps=1,
 )
@@ -128,7 +129,7 @@ Rules:
 
 ANALYST = AgentDefinition(
     role="analyst",
-    system_prompt=_ANALYST_SYSTEM,
+    system_prompt=f"{_ANALYST_SYSTEM}\n{FENCE_INSTRUCTION}\n",
     tools=(*READ_TOOLS, *TERMINAL_TOOLS),
     max_steps=8,
 )

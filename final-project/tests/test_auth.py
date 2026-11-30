@@ -340,8 +340,43 @@ def test_gated_routes_need_a_credential_when_auth_required() -> None:
         assert c.get("/health").status_code == 200
         assert c.get("/targets").status_code == 200
         assert c.get("/info").json()["auth_required"] is True
-        assert c.get("/scans/scn_nope").status_code == 404
+        # The scan/finding READ endpoints are now behind the same gate (issue #114): an
+        # unauthenticated caller gets 401, not the old world-readable 404.
+        assert c.get("/scans/scn_nope").status_code == 401
         assert c.get("/docs").status_code == 200
+
+
+def test_read_endpoints_are_gated_when_auth_required() -> None:
+    # Issue #114: the scan/finding reads must not be world-readable once auth is on.
+    with make_client(auth_settings(), FakeGitHub()) as c:
+        reads = ("/scans/scn_x", "/scans/scn_x/findings", "/findings/fnd_x")
+        for path in reads:
+            r = c.get(path)
+            assert r.status_code == 401, path
+            assert r.headers["www-authenticate"] == "Bearer"
+        # A valid credential opens the gate; the unknown ids are then a normal 404.
+        auth = {"Authorization": f"Bearer {API_TOKEN}"}
+        for path in reads:
+            assert c.get(path, headers=auth).status_code == 404, path
+
+
+def test_authenticated_caller_can_read_scan_results_but_anonymous_cannot() -> None:
+    with make_client(auth_settings(), FakeGitHub()) as c:
+        auth = {"Authorization": f"Bearer {API_TOKEN}"}
+        accepted = c.post("/scans", json=SCAN, headers=auth)
+        assert accepted.status_code == 202
+        scan_id = accepted.json()["scan_id"]
+        # Same credential is required to read the result surface back.
+        assert c.get(f"/scans/{scan_id}").status_code == 401
+        assert c.get(f"/scans/{scan_id}", headers=auth).status_code == 200
+        assert c.get(f"/scans/{scan_id}/findings", headers=auth).status_code == 200
+
+
+def test_reads_stay_open_when_auth_is_not_required() -> None:
+    # The default open prototype is unchanged: no credential, reads still answer 404/200.
+    with make_client(auth_settings(auth_required=False)) as c:
+        assert c.get("/scans/scn_nope").status_code == 404
+        assert c.get("/findings/fnd_nope").status_code == 404
 
 
 def test_valid_session_cookie_is_admitted() -> None:

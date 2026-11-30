@@ -475,8 +475,11 @@ def test_default_plan_and_planner_prompt_carry_the_threat_map() -> None:
         trajectory=traj,
     )
     prompt = model.calls[0]["messages"][1]["content"]
-    assert "Threat map (static entry-point / data-flow analysis): reach = direct" in prompt
-    assert "  hop: app/views.py:13 request.args - attacker-controlled request data" in prompt
+    # The threat-map text is now wrapped in the untrusted-data fence (issue #110): the label
+    # stays, and reach / hop lines live inside the block (one hop per line, no indent).
+    assert "Threat map (static entry-point / data-flow analysis):" in prompt
+    assert "reach = direct" in prompt
+    assert "hop: app/views.py:13 request.args - attacker-controlled request data" in prompt
     unmapped = default_plan(Candidate("a.py", 1, "CWE-89", "r"))
     assert unmapped.source.startswith("unknown") and unmapped.trace == []
 

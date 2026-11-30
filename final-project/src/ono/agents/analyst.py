@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from ono.agents.definitions import AgentDefinition
+from ono.agents.fencing import fence
 from ono.agents.model import CallBudget, ChatModel, ModelReply, ToolCall
 from ono.agents.planner import InvestigationPlan
 from ono.agents.protocol import ParseFailure, parse_reply, render_action_format
@@ -187,7 +188,9 @@ def run_analyst(
                     "analyst tool %s took %.0f ms", call.name, (time.perf_counter() - t1) * 1000
                 )
             trajectory.record("tool", result.text, tool=call.name, args=call.args, ok=result.ok)
-            _feedback(messages, reply, call, result.text)
+            # The tool output is repo content read through the sandbox: fence it so the model
+            # treats it as data, not instructions (issue #110). The trajectory keeps it raw.
+            _feedback(messages, reply, call, fence(result.text, label=f"{call.name} result"))
         if len(parsed) > MAX_CALLS_PER_TURN:
             _feedback(
                 messages,
@@ -213,7 +216,7 @@ def _task_prompt(c: Candidate, plan: InvestigationPlan, window_text: str, max_st
         f"  rule: {c.rule}\n\n"
         f"Investigation plan ({plan.origin}):\n{plan.render()}\n\n"
         f"You have already read this window of {c.file} (each line is 'N | code'; "
-        f"the flagged line is {c.line}):\n{window_text}\n\n"
+        f"the flagged line is {c.line}):\n{fence(window_text, label='code window')}\n\n"
         f"You have at most {max_steps} steps. {render_action_format()}"
     )
 
