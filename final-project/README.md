@@ -228,6 +228,7 @@ All configuration is read by `ono.config.Settings` (pydantic-settings) from envi
 | `ENVIRONMENT` | `local` | `local` · `staging` · `production` (validated) |
 | `LOG_LEVEL` | `INFO` | Any Python logging level name (validated) |
 | `HOST` / `PORT` | `0.0.0.0` / `8080` | Bind address for `uv run ono`. The Docker image always binds `0.0.0.0:8080`, the one published port |
+| `BUILD_INFO_PR_LOOKUP` | `true` | The UI's bottom-left badge shows the running git branch, commit and PR. Branch/commit come from `git`; the PR number from one unauthenticated GitHub API call at startup, in the background (up to 3 tries, failures ignored). `false` skips the call. A Docker image has no `.git`: set `ONO_GIT_BRANCH` / `ONO_GIT_COMMIT` / `ONO_PR_NUMBER` instead |
 | `MODEL_BACKEND` | `mock` | `mock` · `local` · `service` (validated). **Deliverable 2 runs `mock`**; `service` calls a real model; `local` is not implemented yet. |
 | `MODEL_NAME` | `Qwen/Qwen2.5-Coder-7B-Instruct` | Informational for `mock`; sent as the `model` field by `service` (e.g. `qwen2.5-coder:7b` for Ollama) |
 | `MODEL_SERVICE_URL` | — | **Required when `MODEL_BACKEND=service`** (startup fails otherwise). OpenAI-compatible base URL, e.g. `http://localhost:11434/v1` |

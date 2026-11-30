@@ -363,6 +363,13 @@ class InfoResponse(BaseModel):
     auth_required: bool = False
     """Whether POST /scans and POST /sources/check need a session or bearer (so a UI can
     decide to show "Sign in with GitHub"). Not a secret."""
+    git_branch: str | None = None
+    """The git branch this instance runs (None when unknown, e.g. a Docker image)."""
+    git_commit: str | None = None
+    """Short commit SHA of the running code."""
+    pr_number: int | None = None
+    """The GitHub pull request whose head is ``git_branch`` (best effort, looked up once)."""
+    pr_url: str | None = None
 
 
 class TargetsResponse(BaseModel):

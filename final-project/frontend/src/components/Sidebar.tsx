@@ -1,4 +1,4 @@
-import type { Me, ScanStatus } from "../api/types";
+import type { InfoResponse, Me, ScanStatus } from "../api/types";
 import { Logo } from "./Logo";
 
 export interface ScanSummary {
@@ -42,12 +42,45 @@ function GithubMark() {
   );
 }
 
+// Bottom-left: which code this instance runs - the branch, then "v0.2.0 · #147 · 2590b97".
+function VersionBadge({ info }: { info: InfoResponse | null }) {
+  if (!info) return null;
+  const branch = info.git_branch !== "HEAD" ? info.git_branch : null;
+  const pr = info.pr_number ? `#${info.pr_number}` : null;
+  return (
+    <div className="border-t border-border px-4 py-2 font-mono text-[11px] leading-relaxed text-faint">
+      {branch && (
+        <div className="truncate text-muted" title={branch}>
+          {branch}
+        </div>
+      )}
+      <div>
+        v{info.version}
+        {pr && (
+          <>
+            {" · "}
+            {info.pr_url ? (
+              <a href={info.pr_url} target="_blank" rel="noopener noreferrer" className="text-clay hover:underline">
+                {pr}
+              </a>
+            ) : (
+              pr
+            )}
+          </>
+        )}
+        {info.git_commit && ` · ${info.git_commit.slice(0, 7)}`}
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   history: ScanSummary[];
   activeScanId: string | null;
   onNew: () => void;
   onSelect: (scanId: string) => void;
   authRequired: boolean;
+  info: InfoResponse | null;
   me: Me | null;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -59,6 +92,7 @@ export function Sidebar({
   onNew,
   onSelect,
   authRequired,
+  info,
   me,
   onSignIn,
   onSignOut,
@@ -141,6 +175,8 @@ export function Sidebar({
           )}
         </div>
       )}
+
+      <VersionBadge info={info} />
     </aside>
   );
 }

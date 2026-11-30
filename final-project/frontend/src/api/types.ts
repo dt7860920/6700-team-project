@@ -31,6 +31,11 @@ export interface InfoResponse {
   targets_registered: number;
   // Present once the auth backend is deployed; absent (falsy) means auth is off.
   auth_required?: boolean;
+  // Which code is running (absent on older servers; null when unknown).
+  git_branch?: string | null;
+  git_commit?: string | null;
+  pr_number?: number | null;
+  pr_url?: string | null;
 }
 
 export interface Me {
@@ -61,6 +66,20 @@ export interface Finding {
   description: string;
   patch_diff: string;
   detection_rule: string | null;
+  verification?: Verification | null;
+}
+
+export interface VerificationCheck {
+  name: string;
+  status: "passed" | "failed" | "skipped";
+  detail: string;
+}
+
+export interface Verification {
+  checks: VerificationCheck[];
+  poc?: string | null;
+  evidence?: string | null;
+  dependencies?: string | null;
 }
 
 export interface StageResult {

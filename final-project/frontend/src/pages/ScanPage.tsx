@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useParams } from "react-router-dom";
 import type { TargetSummary } from "../api/types";
 import { ActivityLog } from "../components/ActivityLog";
+import { ExportBar } from "../components/ExportBar";
 import { FindingsList } from "../components/FindingsList";
 import { WorkflowGraph } from "../components/WorkflowGraph";
 import type { useScan } from "../hooks/useScan";
@@ -65,8 +66,15 @@ export function ScanPage({ scan, targets }: Props) {
             </div>
           )}
           <WorkflowGraph scan={s} />
+          {/* Findings first: once the scan is done they are what the reader came for; the
+              activity log is the audit trail underneath. */}
+          {scan.phase === "done" && (
+            <>
+              <ExportBar scan={s} findings={scan.findings} />
+              <FindingsList scan={s} findings={scan.findings} />
+            </>
+          )}
           <ActivityLog events={s.events} live={running} />
-          {scan.phase === "done" && <FindingsList scan={s} findings={scan.findings} />}
         </>
       )}
     </div>
