@@ -1,7 +1,9 @@
-import { Composer } from "../components/Composer";
+import { Composer, type ScanMode } from "../components/Composer";
 import type { InfoResponse, SourceCheck, TargetSummary } from "../api/types";
 
 interface Props {
+  mode: ScanMode;
+  onMode: (mode: ScanMode) => void;
   targets: TargetSummary[];
   selected: string | null;
   onSelect: (id: string) => void;

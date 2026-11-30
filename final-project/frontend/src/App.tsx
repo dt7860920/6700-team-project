@@ -3,6 +3,7 @@ import { Route, Routes, useNavigate } from "react-router-dom";
 import { api, ApiError, redirectToLogin } from "./api/client";
 import type { InfoResponse, Me, SourceCheck, TargetSummary } from "./api/types";
 import { Sidebar, type ScanSummary } from "./components/Sidebar";
+import type { ScanMode } from "./components/Composer";
 import { HistoryPage } from "./pages/HistoryPage";
 import { NewScanPage } from "./pages/NewScanPage";
 import { ScanPage } from "./pages/ScanPage";
@@ -24,6 +25,7 @@ export default function App() {
   const [info, setInfo] = useState<InfoResponse | null>(null);
   const [targets, setTargets] = useState<TargetSummary[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<ScanMode>("example");
   const [selected, setSelected] = useState<string | null>(null);
   const [snippet, setSnippet] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
@@ -44,7 +46,10 @@ export default function App() {
         if (!alive) return;
         setInfo(i);
         setTargets(t.targets);
-        if (t.targets.length > 0) setSelected(t.targets[0].target_id);
+        // Default the example dropdown to the first real target (never the
+        // "snippet" pseudo-target, which has its own mode).
+        const firstExample = t.targets.find((x) => x.target_id !== "snippet");
+        if (firstExample) setSelected(firstExample.target_id);
         if (i.auth_required) {
           const m = await api.me();
           if (alive) setMe(m);
@@ -96,10 +101,16 @@ export default function App() {
   const busy = scan.phase === "starting" || scan.phase === "running";
 
   const onAnalyze = async () => {
-    if (!selected) return;
-    const body = selected === "public-github"
-      ? { repo_url: repoUrl, authorized_to_scan: authorizedToScan }
-      : { target_id: selected, options: selected === "snippet" ? { snippet } : {} };
+    // One of exactly three backend-supported shapes, chosen by the active mode.
+    let body;
+    if (mode === "git") {
+      body = { repo_url: repoUrl, authorized_to_scan: authorizedToScan };
+    } else if (mode === "snippet") {
+      body = { target_id: "snippet", options: { snippet } };
+    } else {
+      if (!selected) return;
+      body = { target_id: selected };
+    }
     const started = await scan.start(body);
     if (started) navigate(`/scan/${started.scan_id}`);
   };
@@ -152,6 +163,8 @@ export default function App() {
             path="/"
             element={
               <NewScanPage
+                mode={mode}
+                onMode={setMode}
                 targets={targets}
                 selected={selected}
                 onSelect={setSelected}
