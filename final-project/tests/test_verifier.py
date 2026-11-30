@@ -217,6 +217,44 @@ def test_sqli_is_proven_reachable_and_fixed(workspace: Path) -> None:
     assert "execute" in (v.check("poc_reaches_sink").detail if v.check("poc_reaches_sink") else "")
 
 
+def _fix_once_script() -> Any:
+    return _prover_fixer_script(
+        [action("submit_poc", code=SQLI_POC, how="drive user_view")],
+        [action("submit_patch", diff=SQLI_PATCH, summary="parameterize")] * 3,
+    )
+
+
+def test_a_suite_that_fails_without_the_patch_does_not_block_the_fix(workspace: Path) -> None:
+    """The target's own suite is broken in the jail (no database, say): not the patch's fault."""
+    (workspace / "tests" / "test_env.py").write_text("def test_needs_a_db():\n    assert False\n")
+    verifier, _ = _verifier(_settings(workspace), ScriptedModel(script=_fix_once_script()))
+    report = verifier.verify(
+        "scn_v", workspace, [_finding(file="app/db.py", line=14, cwe="CWE-89")]
+    )
+    proven = report.findings[0]
+    assert proven.rung == 4 and proven.patch_diff.strip()
+    check = proven.verification.check("tests_pass") if proven.verification else None
+    assert check is not None and check.status == "skipped"
+    assert "does not pass without the patch either" in check.detail
+
+
+def test_a_patch_that_breaks_a_passing_suite_is_still_rejected(workspace: Path) -> None:
+    (workspace / "tests" / "test_shape.py").write_text(
+        "from pathlib import Path\n\n"
+        "def test_query_shape():\n"
+        "    src = (Path(__file__).parent.parent / 'app/db.py').read_text()\n"
+        "    assert 'WHERE id = {uid}' in src\n"
+    )
+    verifier, _ = _verifier(_settings(workspace), ScriptedModel(script=_fix_once_script()))
+    report = verifier.verify(
+        "scn_v", workspace, [_finding(file="app/db.py", line=14, cwe="CWE-89")]
+    )
+    proven = report.findings[0]
+    assert proven.rung == 3 and not proven.patch_diff.strip()
+    check = proven.verification.check("tests_pass") if proven.verification else None
+    assert check is not None and check.status == "failed"
+
+
 def test_prover_self_corrects_after_a_cheating_poc(workspace: Path) -> None:
     """First PoC triggers the sink itself (does not count); the second drives the app."""
     model = ScriptedModel(

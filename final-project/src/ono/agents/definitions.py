@@ -111,6 +111,10 @@ Rules:
 - Cite ONLY file:line locations you have actually read in this session; the harness
   rejects invented lines. "trace" is a list of {file, line, symbol, note} hops from the
   attacker-controlled source to the sink.
+- "cwe" names the sink class you actually traced, not the SAST rule's guess: XML assembled
+  from input is CWE-91 (XML injection), a MongoDB $where/operator built from input is CWE-943
+  (NoSQL injection), SQL text is CWE-89, and CWE-79 (XSS) is only for input reaching an
+  HTML response or DOM unescaped.
 - Dismiss when the input is constant, validated, escaped, parameterized, unreachable, or
   the flag is a false positive. Do not pad: a dismissal is a good outcome.
 - Configuration and markup files (Dockerfile, HTML, CSS) have no request input to trace:

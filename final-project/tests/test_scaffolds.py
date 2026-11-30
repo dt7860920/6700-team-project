@@ -71,6 +71,9 @@ def test_scaffold_for_js_reads_process_env_not_os_environ() -> None:
     scaffold = scaffold_for(f, "const app = express();\napp.get('/run', ...)")
     assert "process.env.ONO_PAYLOAD" in scaffold
     assert "ephemeral loopback" in scaffold.lower() or "loopback port" in scaffold.lower()
+    # dvws-node: the model invented http.post and guessed routes (404) - the handler recipe
+    assert "http.request" in scaffold and "NO http.post" in scaffold
+    assert "exported route handler" in scaffold and "jsonwebtoken" in scaffold
     for leak in ("' OR '1'='1", "; rm -rf", "../../etc/passwd", "UNION SELECT"):
         assert leak.lower() not in scaffold.lower()
 

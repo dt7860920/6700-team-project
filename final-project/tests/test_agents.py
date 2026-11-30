@@ -702,7 +702,7 @@ def test_detect_runs_planner_then_analyst_per_candidate_in_one_sandbox(tmp_path:
         ("app/util.py", (5, 5), "CWE-502"),
         ("app/views.py", (16, 16), "CWE-89"),
     ]
-    assert report.budget_limit == 3 * (settings.analyst_max_steps + 1)
+    assert report.budget_limit == 3 * (settings.analyst_max_steps + 2)
     assert report.model_calls == model.n_calls == 3 * (1 + 2)  # planner + grep + verdict
     assert report.stopped_early == ""
     assert "2 raw finding(s) from 3 candidate(s)" in report.summary
@@ -728,7 +728,7 @@ def test_planner_disabled_makes_no_planner_call() -> None:
     model = ScriptedModel(default=action("dismiss", reason="no"))
     orch = DetectionOrchestrator(settings, model=model, executor=FakeExecutor())
     report = orch.detect("s", "t", FIXTURE_REPO, CANDIDATES)
-    assert model.n_calls == 3 and report.budget_limit == 3 * settings.analyst_max_steps
+    assert model.n_calls == 3 and report.budget_limit == 3 * (settings.analyst_max_steps + 1)
     assert all(o.plan is not None and o.plan.origin == "default" for o in report.outcomes)
     assert all(c["messages"][0]["content"] == ANALYST.system_prompt for c in model.calls)
 
@@ -747,7 +747,7 @@ def test_max_candidates_bounds_the_queue_and_the_budget() -> None:
     report = DetectionOrchestrator(settings, model=model, executor=FakeExecutor()).detect(
         "s", "t", FIXTURE_REPO, CANDIDATES
     )
-    assert len(report.outcomes) == 1 and report.budget_limit == 2 and model.n_calls == 1
+    assert len(report.outcomes) == 1 and report.budget_limit == 3 and model.n_calls == 1
 
 
 def test_unreadable_candidate_is_skipped_without_a_model_call() -> None:
@@ -828,3 +828,94 @@ def test_model_transport_errors_propagate_out_of_detect() -> None:
         )
     assert isinstance(info.value.__cause__, ModelError)
     assert executor.events == ["create s", "destroy s"]
+
+
+# -- CWE-79 relabelling from the analyst's own title (dvws-node regression) -----------------
+
+
+@pytest.mark.parametrize(
+    ("cwe", "title", "expected"),
+    [
+        ("CWE-79", "XML Injection", "CWE-91"),
+        ("CWE-79", "SOAP Injection in username", "CWE-91"),
+        ("CWE-79", "NoSQL injection via $where", "CWE-943"),
+        ("CWE-79", "MongoDB query injection", "CWE-943"),
+        ("CWE-79", "SQL Injection in get", "CWE-89"),
+        ("CWE-79", "Cross-Site Scripting (XSS) in search_note", "CWE-79"),  # model said XSS
+        ("CWE-79", "Reflected output", "CWE-79"),
+        ("CWE-89", "XML Injection", "CWE-89"),  # only CWE-79 is ever re-derived
+    ],
+)
+def test_reconcile_cwe(cwe: str, title: str, expected: str) -> None:
+    from ono.agents.analyst import reconcile_cwe
+
+    assert reconcile_cwe(cwe, title) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "contradicts"),
+    [
+        # verbatim dvws-node dismissals that described the flaw
+        (
+            "No sanitization or validation of 'req.params.redirect' before it is used in the redirect.",  # noqa: E501
+            True,
+        ),
+        (
+            "The 'filename' parameter is being used directly in the path resolution and file download operation without any sanitization",  # noqa: E501
+            True,
+        ),
+        (
+            "The flagged line directly inserts user input into XML without any sanitization or encoding, making it vulnerable to XML",  # noqa: E501
+            True,
+        ),
+        ("used directly in the path resolution without any sanitizat", True),  # log-truncated
+        # genuine dismissals
+        ("The input is validated and sanitized through JWT verification before use.", False),
+        ("The input is constant and validated.", False),
+        (
+            "The 'node-version' input is not influenced by user input; it is hardcoded to '22.x'.",
+            False,
+        ),
+        ("The query is parameterized with bound replacements.", False),
+        ("Input is not directly passed to exec; it is mapped through an allowlist.", False),
+        (
+            "The 'receiver' iframe is not present in the HTML files, making the postMessage call unreachable.",  # noqa: E501
+            False,
+        ),
+    ],
+)
+def test_dismissal_contradicts_itself(reason: str, contradicts: bool) -> None:
+    from ono.agents.analyst import dismissal_contradicts_itself
+
+    assert dismissal_contradicts_itself(reason) is contradicts
+
+
+def test_self_contradicting_dismissal_is_challenged_once(sandbox: LocalSandbox) -> None:
+    """A dismissal that describes the flaw gets one extra step to confirm - even on the LAST
+    step - and a repeated dismissal is then accepted (never an infinite loop)."""
+    bad = "user input is concatenated into the SQL query without any sanitization"
+    model = ScriptedModel([action("dismiss", reason=bad), action("confirm", **confirm_args())])
+    out = _run(model, sandbox, max_steps=1)
+    assert out.verdict == "confirm" and model.n_calls == 2
+    assert any("describes an exploitable flaw" in m["content"] for m in model.calls[1]["messages"])
+
+    model = ScriptedModel([action("dismiss", reason=bad), action("dismiss", reason=bad)])
+    out = _run(model, sandbox, max_steps=1)
+    assert out.verdict == "dismiss" and model.n_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "rejected"),
+    [
+        ("process.env.ONO_PAYLOAD = 'whoami';\nrun(process.env.ONO_PAYLOAD)", True),
+        ('os.environ["ONO_PAYLOAD"] = "x"\nrun(os.environ["ONO_PAYLOAD"])', True),
+        ("const p = process.env.ONO_PAYLOAD;\nif (p === 'x') {}", False),
+        ("const p = '<u>' + process.env.ONO_PAYLOAD + '</u>';", False),
+    ],
+)
+def test_prover_rejects_a_poc_that_overwrites_the_canary(code: str, rejected: bool) -> None:
+    """dvws-node: the model set ONO_PAYLOAD = 'whoami' - the canary can then never be seen."""
+    from ono.agents.prover import _accept
+
+    poc, why = _accept(ToolCall("submit_poc", {"code": code}), is_js="process.env" in code)
+    assert (poc is None and "do not assign ONO_PAYLOAD" in why) is rejected

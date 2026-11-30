@@ -29,6 +29,7 @@ Provisioning is best-effort and honest: ``skipped`` (no manifest), ``disabled``,
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Sequence
 from contextlib import AbstractContextManager
@@ -296,14 +297,7 @@ class GradedVerifier:
                             report.reachable += 1
                         if proven.rung >= RUNG_FIXED:
                             report.fixed += 1
-                        report_progress(
-                            f"Finding {done} of {total}: "
-                            + (
-                                f"PROVEN rung {proven.rung}"
-                                if proven.verified
-                                else f"unproven (rung {proven.rung})"
-                            )
-                        )
+                        report_progress(f"Finding {done} of {total}: {_outcome(proven)}")
                     if stopped:
                         break
                 report.dependencies = main_dep
@@ -396,7 +390,9 @@ class GradedVerifier:
         # packages for every finding, but the stubbing idiom it suggests is language-specific.
         memory_hint = self.memory.seed_for(finding) if self.memory is not None else ""
         v.seeded = bool(memory_hint)
-        note = environment_note(dependencies, language_of(finding.file))
+        note = environment_note(dependencies, language_of(finding.file)) + self._handler_note(
+            toolbox, finding
+        )
         oracle = _oracle_for(finding, sandbox, timeout_s=self.settings.verifier_poc_timeout_s)
         canary = new_canary(finding.cwe)
         poc, poc_check = self._prove_reachable(
@@ -413,10 +409,11 @@ class GradedVerifier:
             note,
         )
         v.checks.append(poc_check)
+        if poc is not None:
+            v.poc = poc.code  # kept even when it failed: shows WHY a finding stayed unproven
         if poc is None or poc_check.status != "passed":
             oracle.cleanup()
             return _apply(finding, finding.rung, verified=False, verification=v)
-        v.poc = poc.code
         rung = RUNG_REACHABLE
 
         # Rung 4: prove a fix works (applies, PoC no longer fires, tests pass).
@@ -630,9 +627,64 @@ class GradedVerifier:
                 status="skipped",
                 detail=f"{result.runner}: inconclusive ({result.summary})",
             )
+        # Blame the patch only if the suite passes without it: many targets' suites fail in
+        # the network-less jail (no database, no server), patched or not. The reset undoes
+        # the patch; every caller resets or re-stages before using the jail again.
+        try:
+            sandbox.reset()
+            baseline = sandbox.run_tests(timeout_s=self.settings.verifier_tests_timeout_s)
+        except ExecutorError:
+            baseline = None  # no baseline: keep the plain failure
+        if baseline is not None and baseline.passed is not True:
+            return VerificationCheck(
+                name="tests_pass",
+                status="skipped",
+                detail=f"{result.runner}: inconclusive (the suite does not pass without the "
+                f"patch either: {baseline.summary})",
+            )
         return VerificationCheck(
             name="tests_pass", status="failed", detail=f"{result.runner}: {result.summary}"
         )
+
+    def _handler_note(self, toolbox: ToolBox, finding: Finding) -> str:
+        """For a JS sink: which function holds the flagged line, so the prover drives THAT one
+        (live dvws-node scan: it mounted .export / updateBio instead of .get / exportProfileXml)."""
+        if language_of(finding.file) != "javascript":
+            return ""
+        # Scan upward in small windows: one 150-line read is cut at the tool-output cap and
+        # then names the function ABOVE the real one (dvws users.js:218 -> getLoginLogs).
+        line, name, seen, below = finding.line_range[0], "", "", ""
+        for end in range(line, max(0, line - 200), -25):
+            chunk = toolbox.dispatch(
+                ToolCall(
+                    "read_lines", {"path": finding.file, "start": max(1, end - 24), "end": end}
+                )
+            ).text
+            name, head = _enclosing(chunk)
+            if name:
+                seen = head + "\n" + below  # only the handler's own lines, head to sink
+                break
+            below = chunk + "\n" + below
+        if not name:
+            return ""
+        module = "./" + finding.file.rsplit(".", 1)[0]
+        note = (
+            f"\nMOUNT THIS HANDLER: require('{module}').{name} - the flagged line is inside "
+            f"`{name}`. Do not use another export of {finding.file} or start the whole app."
+        )
+        if "headers.authorization" in seen:  # the model never sent the token (dvws save/fetch)
+            secret = re.search(r"jwt\.verify\([^,]+,\s*process\.env\.(\w+)", seen)
+            note += (
+                "\nIt reads req.headers.authorization first: send 'Authorization: Bearer <token>'"
+            )
+            if secret:
+                note += (
+                    f", setting process.env.{secret[1]} first and signing the token with "
+                    f"require('jsonwebtoken').sign({{ user: 'u' }}, process.env.{secret[1]}, "
+                    "<the options this file passes to jwt.verify, e.g. its issuer>)"
+                )
+            note += "."
+        return note
 
     def _window(self, toolbox: ToolBox, finding: Finding) -> str:
         span = self.settings.context_lines
@@ -642,6 +694,31 @@ class GradedVerifier:
             ToolCall("read_lines", {"path": finding.file, "start": start, "end": end})
         )
         return result.text
+
+
+_JS_FUNCTION_HEAD = re.compile(
+    r"^\s*(?:"
+    r"(?P<prop>[A-Za-z_$][\w$]*)\s*:\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)"
+    r"|(?:module\.)?exports\.(?P<export>[A-Za-z_$][\w$]*)\s*="
+    r"|(?:async\s+)?function\s+(?P<fn>[A-Za-z_$][\w$]*)\s*\("
+    r")"
+)
+
+
+def enclosing_js_function(numbered_lines: str) -> str:
+    """Name of the innermost named function above the last line of a ``N | code`` listing
+    (``get: async (req, res) =>``, ``exports.get =``, ``function get(``), or ""."""
+    return _enclosing(numbered_lines)[0]
+
+
+def _enclosing(numbered_lines: str) -> tuple[str, str]:
+    """``(name, the listing from that function's head down)``, or ``("", "")``."""
+    lines = numbered_lines.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        match = _JS_FUNCTION_HEAD.match(re.sub(r"^\s*\d+\s*\|\s?", "", lines[i]))
+        if match:
+            return match["prop"] or match["export"] or match["fn"], "\n".join(lines[i:])
+    return "", ""
 
 
 def _oracle_for(
@@ -710,6 +787,21 @@ def _patch_failure(
     if tests.status == "failed":
         return f"the patch applied and closed the hole, but tests failed: {tests.detail}"
     return "unknown"
+
+
+def _outcome(finding: Finding) -> str:
+    """One progress line for a verified finding. A finding the oracle never TRIED (no oracle
+    for its language/CWE, or the anchor is gone) says so instead of the bare "unproven",
+    which read as a failed proof after zero seconds of work."""
+    if finding.verified:
+        return f"PROVEN rung {finding.rung}"
+    checks = finding.verification.checks if finding.verification else []
+    for check in checks:
+        if check.status == "skipped":
+            return f"not attempted (rung {finding.rung}): {check.detail[:160]}"
+        if check.status == "failed":
+            return f"unproven (rung {finding.rung}): {check.detail[:160]}"
+    return f"unproven (rung {finding.rung})"
 
 
 def _apply(

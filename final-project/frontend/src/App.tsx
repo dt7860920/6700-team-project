@@ -137,6 +137,7 @@ export default function App() {
           onNew={onNew}
           onSelect={(id) => navigate(`/scan/${id}`)}
           authRequired={!!info?.auth_required}
+          info={info}
           me={me}
           onSignIn={redirectToLogin}
           onSignOut={onSignOut}

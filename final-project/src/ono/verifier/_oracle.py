@@ -99,6 +99,7 @@ SUPPORTED_CWES: frozenset[str] = frozenset().union(*CWE_FAMILIES.values())
 CANARY_CORE_LEN = 19  # "ONO" + secrets.token_hex(8)
 CANARY_PROBE: dict[str, str] = {
     "CWE-79": "<x>",  # HTML-escaping turns < > into &lt; &gt;
+    "CWE-91": "<x>",  # XML injection: the same escaping (JS oracle only for now)
     "CWE-90": ")(|",  # LDAP filter escaping encodes ) ( \\ and *
 }
 

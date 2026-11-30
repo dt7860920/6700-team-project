@@ -163,7 +163,10 @@ class DetectionOrchestrator:
         """Walk the candidate queue. ``progress`` (optional) only *reports* where the loop is."""
         report_progress: ProgressCallback = progress if progress is not None else _no_progress
         queue = list(candidates[: self.settings.max_candidates])
-        per_candidate = self.analyst.max_steps + (1 if self.settings.planner_enabled else 0)
+        # +1: the analyst may spend one extra call when it challenges a self-contradicting
+        # dismissal (agents.analyst.dismissal_contradicts_itself); reserve it so challenges on
+        # early candidates can never starve later ones of their budget.
+        per_candidate = self.analyst.max_steps + 1 + (1 if self.settings.planner_enabled else 0)
         budget = CallBudget(limit=len(queue) * per_candidate)
         report = DetectionReport(scan_id=scan_id, budget_limit=budget.limit)
         if not queue:

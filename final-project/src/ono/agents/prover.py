@@ -30,6 +30,8 @@ MAX_POC_CHARS = 12_000
 # none at all, ...) is not reliable enough to gate on.
 _CODE_FENCE = re.compile(r"```[A-Za-z0-9_+-]*\s*\n(.*?)```", re.DOTALL)
 _PAYLOAD_REF = re.compile(r"ONO_PAYLOAD")
+# process.env.ONO_PAYLOAD = ... / os.environ["ONO_PAYLOAD"] = ... (not == / ===)
+_PAYLOAD_ASSIGN = re.compile(r"ONO_PAYLOAD['\"]?\]?\s*=(?!=)")
 
 
 @dataclass(slots=True)
@@ -100,10 +102,12 @@ def _task_prompt(
         f"Source -> sink trace (lines the analyst read):\n{trace}\n\n"
         f"The sink and its surroundings (each line is 'N | code'; the flagged line is "
         f"{f.line_range[0]}):\n{window_text}\n\n"
-        f"{scaffold_for(f, window_text)}\n\n"
     )
+    # Right before the recipe, where a small model still reads it (at the end, after the
+    # long scaffold, the live run's model ignored which handler to mount).
     if environment_note:
-        text += environment_note + "\n\n"
+        text += environment_note.strip() + "\n\n"
+    text += f"{scaffold_for(f, window_text)}\n\n"
     if memory_hint and previous is None:
         text += memory_hint + "\n\n"
     if previous is not None:
@@ -128,6 +132,12 @@ def _accept(call: ToolCall, *, is_js: bool) -> tuple[Poc | None, str]:
             '(os.environ["ONO_PAYLOAD"] in Python, process.env.ONO_PAYLOAD in JavaScript/'
             "TypeScript) and pass it into the application; a hard-coded payload cannot be "
             "verified"
+        )
+    if _PAYLOAD_ASSIGN.search(code):
+        return None, (
+            "do not assign ONO_PAYLOAD: the verifier sets it to the exact value it watches for; "
+            "read it unchanged and put it where attacker input enters (use your own variable "
+            "if you need to wrap it)"
         )
     ok, why = _language_ok(code, is_js=is_js)
     if not ok:

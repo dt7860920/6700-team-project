@@ -204,7 +204,10 @@ class Verification(BaseModel):
         ),
     )
     checks: list[VerificationCheck] = Field(default_factory=list)
-    poc: str = Field(default="", description="The read-only PoC script that proved rung 3.")
+    poc: str = Field(
+        default="",
+        description="The read-only PoC that proved rung 3, or the last one tried when none did.",
+    )
     evidence: str = Field(
         default="", description="What the oracle saw when the PoC fired (sink kind, argument)."
     )
@@ -360,6 +363,13 @@ class InfoResponse(BaseModel):
     auth_required: bool = False
     """Whether POST /scans and POST /sources/check need a session or bearer (so a UI can
     decide to show "Sign in with GitHub"). Not a secret."""
+    git_branch: str | None = None
+    """The git branch this instance runs (None when unknown, e.g. a Docker image)."""
+    git_commit: str | None = None
+    """Short commit SHA of the running code."""
+    pr_number: int | None = None
+    """The GitHub pull request whose head is ``git_branch`` (best effort, looked up once)."""
+    pr_url: str | None = None
 
 
 class TargetsResponse(BaseModel):

@@ -102,12 +102,14 @@ JS_EXTENSIONS: tuple[str, ...] = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 """File suffixes routed to the Node sink oracle (:mod:`ono.verifier.oracle_js`)."""
 
 # The CWE families the Node oracle (``oracle_hooks.js``) actually instruments: command
-# injection, code injection (eval/Function/vm), SQL injection, path traversal / external
-# control of file name, SSRF and unsafe deserialization. These are the SAME CWE roots the
+# injection, code injection (eval/Function/vm), SQL injection (drivers + Sequelize), path
+# traversal / external control of file name, SSRF, unsafe deserialization, NoSQL operator
+# injection (mongodb/mongoose), and reflected unescaped output to an HTTP response - CWE-79
+# for an HTML body, CWE-91 for an XML one. These are the SAME CWE roots the
 # Python oracle already defines in ``_oracle.CWE_FAMILIES`` - a CWE number means the same
 # thing regardless of language, so :func:`~ono.verifier._oracle.family_of` and :func:`explain`
 # work unchanged for a JS result. Every other dynamically-provable-in-Python family (SSTI,
-# XPath, LDAP, NoSQL, XXE, open redirect, reflected output) has no JS hook yet - a JS/TS
+# XPath, LDAP, XXE) has no JS hook yet - a JS/TS
 # finding in one of those stays honestly ``skipped``, never falsely failed.
 JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     {"CWE-78", "CWE-77", "CWE-88"}  # command injection
@@ -117,6 +119,10 @@ JS_SUPPORTED_CWES: frozenset[str] = frozenset(
     | {"CWE-73"}  # external control of file name/path
     | {"CWE-918"}  # SSRF
     | {"CWE-502", "CWE-20"}  # unsafe deserialization
+    | {"CWE-943"}  # NoSQL operator injection (mongodb / mongoose)
+    | {"CWE-79", "CWE-80"}  # reflected unescaped output (HTML response body)
+    | {"CWE-91"}  # XML injection (XML response body)
+    | {"CWE-601"}  # open redirect (external Location header)
 )
 
 
@@ -180,7 +186,9 @@ def oracle_supports(finding: Finding) -> str:
             return (
                 f"no JS/TS sink oracle for {finding.cwe} (dynamically proven JS/TS families: "
                 "command injection, code injection (eval/Function/vm), SQL injection, path "
-                "traversal / external control of file name, SSRF, unsafe deserialization - a "
+                "traversal / external control of file name, SSRF, unsafe deserialization, "
+                "NoSQL operator injection, reflected output (XSS / XML injection), open "
+                "redirect - a "
                 "narrower set than the Python oracle covers)"
             )
         return ""
@@ -196,8 +204,9 @@ def oracle_supports(finding: Finding) -> str:
                 "function-form sinks the uopz oracle hooks)"
             )
         return ""
-    suffix = finding.file.rsplit(".", 1)[-1] if "." in finding.file else "?"
-    return f"no dynamic sink oracle for .{suffix} files (Python, JS/TS and PHP only for now)"
+    name = finding.file.rsplit("/", 1)[-1]
+    kind = f".{name.rsplit('.', 1)[-1]} files" if "." in name else f"{name} files"
+    return f"no dynamic sink oracle for {kind} (Python, JS/TS and PHP only for now)"
 
 
 @dataclass(slots=True)
@@ -336,7 +345,7 @@ def _explain(result: OracleResult, finding: Finding, *, full_traceback: bool) ->
             parts.append("the script raised:\n" + result.poc_error.strip()[-_TAIL:])
         else:
             parts.append("the script raised: " + _last_line(result.poc_error))
-        hint = _import_failure_hint(result.poc_error)
+        hint = _import_failure_hint(result.poc_error, js=language_of(finding.file) == "javascript")
         if hint:
             parts.append(hint)
     elif result.poc_exit not in (0, None):
@@ -351,7 +360,7 @@ def _last_line(text: str) -> str:
     return lines[-1][:300] if lines else ""
 
 
-def _import_failure_hint(traceback_text: str) -> str:
+def _import_failure_hint(traceback_text: str, *, js: bool = False) -> str:
     """Turn a common import-time crash into an actionable instruction for the next attempt.
 
     The dominant real-app failure is the PoC dying while importing the app (module-level
@@ -361,6 +370,13 @@ def _import_failure_hint(traceback_text: str) -> str:
     """
     tail = traceback_text.strip().splitlines()[-1:] or [""]
     last = tail[0]
+    if js and "Cannot read properties of undefined" in last:
+        return (
+            "a value the code read was undefined: either a request input your request did not "
+            "send (a header such as Authorization, a body field, a route parameter - send every "
+            "input the handler reads before the flagged line) or an env var a module reads at "
+            "require time (set process.env.<VAR> before the require())"
+        )
     if "KeyError" in last and "environ" in traceback_text:
         return (
             "the app read a required environment variable at import time; set it with "
@@ -375,6 +391,12 @@ def _import_failure_hint(traceback_text: str) -> str:
     if last.startswith(("OperationalError", "ConnectionError", "ConnectionRefusedError")) or (
         "connect" in traceback_text and ("Error" in last)
     ):
+        if js:
+            return (
+                "the app opened a database/network connection at require time; before the "
+                "require(), overwrite that factory on the module object the app imports (e.g. "
+                "require('<client>').connect = () => ...) or set the env var it reads"
+            )
         return (
             "the app opened a database/network connection at import time; stub it with "
             "unittest.mock (patch the connect/engine factory the module imports, .start() it "

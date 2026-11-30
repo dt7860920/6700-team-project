@@ -10,8 +10,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
+import shutil
 import struct
+import subprocess
 import tarfile
 import time
 import types
@@ -25,6 +28,7 @@ from fakedocker import FakeDocker, FakeRaw, api_error, frame
 from ono.config import Settings
 from ono.executor import archive
 from ono.executor import sandbox as sandbox_module
+from ono.executor._builder import _strip_node_modules_symlinks
 from ono.executor.archive import ArchiveError, Snapshot, pack_workspace, validate_archive
 from ono.executor.sandbox import (
     KEEPER_UID,
@@ -705,19 +709,67 @@ def test_run_tests_detection(sandbox: Sandbox, fake: FakeDocker, manager: Sandbo
     fake.run_handler = lambda cmd: (1, b"", b"No module named pytest\n")
     assert sandbox.run_tests().runner == "none"  # the fixture repo has no tests
     ws = fake.workspace(sandbox.container_id or "")
+    (ws / "pyproject.toml").write_text("")  # a project file alone is not a test suite
+    assert sandbox.run_tests().runner == "none"
+    (ws / "pyproject.toml").unlink()
     (ws / "tests").mkdir()
     result = sandbox.run_tests(timeout_s=5)
-    assert result.runner == "pytest" and result.detected and result.passed is False
+    # pytest itself missing: inconclusive, it says nothing about the patch
+    assert result.runner == "pytest" and result.detected and result.passed is None
     assert "pytest" in result.summary and result.command.startswith("python3 -m pytest")
+    fake.run_handler = lambda cmd: (1, b"1 failed in 0.01s\n", b"")
+    assert sandbox.run_tests().passed is False
     fake.run_handler = lambda cmd: (0, b"3 passed in 0.01s\n", b"")
     assert sandbox.run_tests().passed is True
     fake.run_handler = lambda cmd: (5, b"no tests ran\n", b"")
     assert sandbox.run_tests().passed is None
-    (ws / "tests").rmdir()
+    # dvws-node: a test/ dir of mocha tests next to package.json is a Node suite, not pytest
     (ws / "package.json").write_text("{}")
+    assert sandbox.run_tests().runner == "npm"
+    (ws / "pyproject.toml").write_text("")  # a Python repo with JS tooling stays pytest
+    assert sandbox.run_tests().runner == "pytest"
+    (ws / "pyproject.toml").unlink()
+    (ws / "tests").rmdir()
     fake.run_handler = lambda cmd: (127, b"", b"npm is not available in the sandbox image\n")
     result = sandbox.run_tests()
-    assert result.runner == "npm" and result.passed is False and "npm" in result.summary
+    assert result.runner == "npm" and result.passed is None and "npm" in result.summary
+    fake.run_handler = lambda cmd: (1, b"", b"1 failing\n")
+    assert sandbox.run_tests().passed is False
+
+
+@pytest.mark.skipif(
+    shutil.which("npm") is None or shutil.which("node") is None, reason="needs node + npm"
+)
+def test_npm_test_finds_provisioned_cli_shims(
+    sandbox: Sandbox, fake: FakeDocker, tmp_path: Path
+) -> None:
+    """dvws-node's `"test": "mocha"` failed with `mocha: not found`: run the exact command
+    the jail runs, with /deps pointed at a builder-shimmed node_modules, through real npm."""
+    seen: list[str] = []
+    fake.run_handler = lambda cmd: (seen.append(cmd), (0, b"", b""))[1]
+    ws = fake.workspace(sandbox.container_id or "")
+    (ws / "package.json").write_text('{"scripts": {"test": "mocha-ish --flag"}}')
+    sandbox.run_tests()
+    assert len(seen) == 1 and 'PATH="/deps/node_modules/.bin:$PATH" npm test' in seen[0]
+
+    nm = tmp_path / "deps" / "node_modules"
+    (nm / "mocha-ish").mkdir(parents=True)
+    (nm / "mocha-ish" / "cli.js").write_text(
+        "#!/usr/bin/env node\nconsole.log('suite ran ' + process.argv[2]);\n"
+    )
+    (nm / ".bin").mkdir()
+    (nm / ".bin" / "mocha-ish").symlink_to("../mocha-ish/cli.js")
+    _strip_node_modules_symlinks(str(nm))
+    out = subprocess.run(
+        ["sh", "-c", seen[0].replace("/deps", str(tmp_path / "deps"))],
+        cwd=ws,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "HOME": str(tmp_path)},
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stderr
+    assert "suite ran --flag" in out.stdout
 
 
 # ---------------------------------------------------------------------------

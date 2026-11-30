@@ -41,6 +41,7 @@ from starlette.concurrency import run_in_threadpool
 from ono import __version__
 from ono.analyzer import build_analyzer
 from ono.auth import GUARDS, AuthDep, install_auth
+from ono.buildinfo import BuildInfoProvider
 from ono.config import Settings, configure_logging, get_settings
 from ono.errors import ScanBusyError
 from ono.metrics import TEXT_CONTENT_TYPE, build_metrics
@@ -125,8 +126,12 @@ def create_app(
         store=store,
     )
 
+    build = BuildInfoProvider()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if settings.build_info_pr_lookup:
+            build.start()
         try:
             yield
         finally:
@@ -191,6 +196,7 @@ def create_app(
     @app.get("/info", response_model=InfoResponse, tags=["ops"])
     async def info(svc: ServiceDep) -> InfoResponse:
         s = svc.settings
+        b = build.current
         return InfoResponse(
             app_name=s.app_name,
             version=__version__,
@@ -199,6 +205,10 @@ def create_app(
             model_name=s.model_name,
             targets_registered=len(svc.registry),
             auth_required=s.auth_required,
+            git_branch=b.branch,
+            git_commit=b.commit,
+            pr_number=b.pr_number,
+            pr_url=b.pr_url,
         )
 
     # -- targets ----------------------------------------------------------

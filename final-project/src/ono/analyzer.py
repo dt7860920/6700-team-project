@@ -115,7 +115,16 @@ class AnalysisResult:
                 "0 findings: static analysis and threat mapping found no candidates; "
                 "model analysis and verification were skipped"
             )
-        return f"{n} verified finding{'s' if n != 1 else ''}"
+        # "verified" means the graded verifier PROVED it (rung >= 3); everything else is
+        # model-asserted. Calling every finding "verified" contradicted the per-finding
+        # "unproven" lines the verify stage had just logged.
+        proven = sum(1 for f in self.findings if f.verified)
+        noun = f"finding{'s' if n != 1 else ''}"
+        if n == 0:
+            return "0 findings"
+        if proven == n:
+            return f"{n} verified {noun}"
+        return f"{n} {noun} ({proven} verified, {n - proven} unproven)"
 
 
 _NULL_PROGRESS = NullProgress()

@@ -92,11 +92,15 @@ def run_analyst(
         trajectory.finish(verdict)
         return AnalystOutcome(verdict, reason, finding, trajectory, toolbox.ledger)
 
-    for step in range(1, definition.max_steps + 1):
+    challenged = False  # one self-contradiction challenge per candidate (see below)
+    max_steps = definition.max_steps
+    step = 0
+    while step < max_steps:
+        step += 1
         if time.monotonic() > deadline:
             trajectory.record("note", "candidate time budget exhausted", ok=False)
             return done("timeout", "per-candidate time budget exhausted before a verdict")
-        last = step == definition.max_steps
+        last = step == max_steps
         if last:
             messages.append(
                 {
@@ -132,6 +136,17 @@ def run_analyst(
                 reason = (
                     str(terminal.args.get("reason") or "").strip() or "dismissed without a reason"
                 )
+                if not challenged and dismissal_contradicts_itself(reason):
+                    # dvws-node: "No sanitization or validation of 'req.params.redirect' before
+                    # it is used in the redirect." came back as a DISMISSAL. Ask once, with
+                    # one extra step, instead of silently dropping a flaw the model described.
+                    challenged = True
+                    max_steps += 1
+                    trajectory.record("note", f"dismissal challenged: {reason[:200]}", ok=False)
+                    _feedback(
+                        messages, reply, terminal, _CONTRADICTION_PROMPT.format(reason=reason)
+                    )
+                    continue
                 trajectory.record(
                     "verdict", f"dismiss: {reason}", tool="dismiss", args=terminal.args
                 )
@@ -181,7 +196,7 @@ def run_analyst(
                 f"NOTE: only the first {MAX_CALLS_PER_TURN} tool calls of a turn are executed.",
             )
 
-    return done("exhausted", "step budget exhausted without a verdict")  # pragma: no cover
+    return done("exhausted", "step budget exhausted without a verdict")
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +325,7 @@ def finding_from_verdict(
     confidence = min(1.0, max(0.0, _as_float(args.get("confidence"), default=0.5)))
     title = str(args.get("title") or f"{cwe} in {file}")[:200]
     description = (str(args.get("description") or "") + anchored_note)[:4000]
+    cwe = reconcile_cwe(cwe, title)
     # Rung 2 = CWE + an evidence-backed source->sink trace (distinct read lines). The patch
     # slot stays empty until the fixer (3b-2); rung 3+ needs the graded verifier.
     distinct = {(t.file, t.line) for t in trace}
@@ -334,6 +350,58 @@ def finding_from_verdict(
         ),
         "",
     )
+
+
+# A dismissal whose OWN reason asserts the flaw (unsanitized input reaching the sink) is a
+# self-contradiction, not a verdict; one in five dvws-node dismissals read like this.
+_AFFIRMS_FLAW = re.compile(
+    r"\b(?:without|no|lacks?|lacking|missing)\s+(?:any\s+|proper\s+)?"
+    r"(?:saniti[sz]|validat|escap|encod|filter)\w*"
+    r"|\bvulnerable to\b|\ballow(?:s|ing)\s+(?:an?\s+)?(?:attacker|arbitrary|for)"
+    r"|\bdirectly\s+(?:used|passed|inserted|incorporated|concatenated|included)"
+    r"|\b(?:used|passed|inserted|incorporated|concatenated|included)\s+directly\b",
+    re.IGNORECASE,
+)
+_DENIES_FLAW = re.compile(
+    r"\bnot\s+(?:vulnerable|exploitable|reachable|attacker|user)[- ]?|\bunreachable\b"
+    r"|\b(?:is|are)\s+(?:validated|sanitized|escaped|parameteri[sz]ed|constant|hard-?coded)\b"
+    r"|\bfalse positive\b|\bconstant\b|\bhard-?coded\b|\bnot directly\b|\b(?:allow|white)-?list",
+    re.IGNORECASE,
+)
+_CONTRADICTION_PROMPT = (
+    'Your dismiss reason describes an exploitable flaw: "{reason}". A dismissal must name '
+    "the defense that makes the code safe (validation, escaping, parameterization, a constant "
+    "or unreachable input). If attacker input reaches the sink unsanitized, call confirm(...) "
+    "with the trace; otherwise call dismiss(...) again naming the specific defense."
+)
+
+
+def dismissal_contradicts_itself(reason: str) -> bool:
+    """True when a dismissal reason affirms the flaw and names no defense."""
+    return bool(_AFFIRMS_FLAW.search(reason)) and not _DENIES_FLAW.search(reason)
+
+
+# The SAST rule's CWE hint often survives into the verdict even when the analyst's own title
+# names a different bug class (dvws-node: "XML Injection" and a MongoDB $where filed under the
+# XSS rule's CWE-79). The verifier picks its oracle - and the CWE family a hit must match - by
+# this number, so a mislabel turns a provable finding into an instant "no oracle" skip.
+# Only CWE-79 is re-derived, and only from the analyst's OWN title.
+_CWE79_RELABELS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bno-?sql\b|\bmongo|\$where", re.IGNORECASE), "CWE-943"),
+    (re.compile(r"\b(?:xml|soap)\s+(?:(?:element|tag)\s+)?injection\b", re.I), "CWE-91"),
+    (re.compile(r"(?<!no)(?<!no-)\bsql\s+injection\b", re.IGNORECASE), "CWE-89"),
+)
+
+
+def reconcile_cwe(cwe: str, title: str) -> str:
+    """Correct a CWE-79 label whose title names another injection class (see above)."""
+    if cwe != "CWE-79" or re.search(r"\bxss\b|cross[- ]site", title, re.IGNORECASE):
+        return cwe
+    for pattern, replacement in _CWE79_RELABELS:
+        if pattern.search(title):
+            log.info("analyst: relabelling CWE-79 as %s from the title %r", replacement, title)
+            return replacement
+    return cwe
 
 
 def _norm_path(path: str) -> str:

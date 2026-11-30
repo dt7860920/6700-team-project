@@ -55,6 +55,8 @@
 
 'use strict';
 
+const realExit = process.exit.bind(process);
+
 const RESULT_MARKER = 'ONO_ORACLE_RESULT ';
 const PAYLOAD_ENV = 'ONO_PAYLOAD';
 const MAX_HITS = 50;
@@ -74,6 +76,10 @@ const CWE_FAMILIES = {
   'CWE-73': new Set(['CWE-73']),
   'CWE-918': new Set(['CWE-918']),
   'CWE-502': new Set(['CWE-502', 'CWE-20']),
+  'CWE-79': new Set(['CWE-79', 'CWE-80']),
+  'CWE-91': new Set(['CWE-91']),
+  'CWE-943': new Set(['CWE-943']),
+  'CWE-601': new Set(['CWE-601']),
 };
 
 function familyOf(cwe) {
@@ -82,6 +88,9 @@ function familyOf(cwe) {
   }
   return new Set([cwe]);
 }
+
+const RESPONSE_CWES = new Set(['CWE-79', 'CWE-80', 'CWE-91']);
+const RESPONSE_AFTER = 12;
 
 const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ash', 'ksh']);
 
@@ -134,9 +143,9 @@ class State {
     return frames;
   }
 
-  atSink(stack, { innermostOnly = false } = {}) {
+  atSink(stack, { innermostOnly = false, after = 0 } = {}) {
     let lo = this.lineStart - this.tolerance;
-    let hi = this.lineEnd + this.tolerance;
+    let hi = this.lineEnd + Math.max(this.tolerance, after);
     let frames = stack.filter((f) => !isPoc(f.file));
     if (innermostOnly) {
       frames = frames.slice(0, 1);
@@ -150,7 +159,11 @@ class State {
   record(cwe, kind, argument, tainted) {
     if (!this.active) return;
     const stack = this.repoStack();
-    const located = this.atSink(stack, { innermostOnly: !tainted });
+    // A response body is usually BUILT at the flagged line and SENT a few lines later
+    // (dvws-node users.js: XML interpolated at 220, res.send at 225), so for the response
+    // families the send may sit up to RESPONSE_AFTER lines below the flag - never above it.
+    const after = RESPONSE_CWES.has(cwe) ? RESPONSE_AFTER : 0;
+    const located = this.atSink(stack, { innermostOnly: !tainted, after });
     if (!tainted && !located) return;
     if (this.hits.length >= MAX_HITS) {
       this.truncated = true;
@@ -164,10 +177,17 @@ class State {
       argument: preview(argument, this.canary),
       stack,
     });
+    if (tainted && located && this.onSink) this.onSink(cwe);
   }
 
   contains(value) {
     return this._contains(value, this.core);
+  }
+
+  // The WHOLE canary, metacharacter probe intact (``<x>`` for XSS / XML injection): an
+  // HTML/XML-escaped copy carries the core but no longer matches (mirrors _oracle.py).
+  containsFull(value) {
+    return this._contains(value, this.canary);
   }
 
   _contains(value, needle) {
@@ -553,15 +573,258 @@ function installDeserialization(state, installed) {
   }
 }
 
+// Sequelize funnels every raw query through Sequelize.prototype.query BEFORE it connects; a
+// network-less jail has no database, so the driver-level hooks above never see the SQL (the
+// connection fails first). Recording here keeps the hit honest: the SQL TEXT the target built
+// is exactly what would have been sent. The query then resolves EMPTY instead of rejecting
+// (a harness stand-in, like the MongoDB hook): a handler that runs a setup query first
+// (dvws-node passphrase.save: CREATE TABLE, then the injectable INSERT) would otherwise jump
+// to its catch block and never reach the flagged sink. authenticate()/sync() resolve too.
+function installSequelize(state, installed) {
+  const mod = tryRequire('sequelize');
+  const Sequelize = mod && (mod.Sequelize || mod);
+  const proto = Sequelize && Sequelize.prototype;
+  if (!proto || typeof proto.query !== 'function') return;
+  proto.query = function (sql) {
+    const text = sql && typeof sql === 'object' && typeof sql.query === 'string' ? sql.query : sql;
+    // SQL that Sequelize itself generated (Model.findAll & co. inline ESCAPED values) is never
+    // injection: only a raw query called from outside the library counts as tainted.
+    const internal = /[\\/]sequelize[\\/]lib[\\/]/.test(new Error().stack.split('\n')[2] || '');
+    if (typeof text === 'string') {
+      state.record('CWE-89', 'sequelize.query', text, !internal && state.contains(text));
+    }
+    return Promise.resolve([[], 0]);
+  };
+  for (const name of ['authenticate', 'sync', 'close']) {
+    if (typeof proto[name] === 'function') proto[name] = () => Promise.resolve();
+  }
+  installed.push('sequelize');
+}
+
+// NoSQL operator injection (CWE-943), mirroring _oracle.py's pymongo hook: the canary core
+// lands inside a JavaScript operator string ($where/$function/$accumulator) or AS a
+// $-prefixed key. A plain field VALUE ({name: canary}) is not injection.
+const NOSQL_JS_OPERATORS = new Set(['$where', '$function', '$accumulator', '$expr']);
+
+function nosqlTainted(state, node, depth = 0) {
+  if (node == null || depth > 20) return false;
+  if (Array.isArray(node)) return node.some((v) => nosqlTainted(state, v, depth + 1));
+  if (typeof node !== 'object') return false;
+  for (const key of Object.keys(node)) {
+    if (key.startsWith('$') && state.contains(key)) return true;
+    if (NOSQL_JS_OPERATORS.has(key) && state.contains(node[key])) return true;
+    if (nosqlTainted(state, node[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+// The jail has no MongoDB: a real connect() would wait out server selection (30 s) and the
+// query would never be issued. connect() resolves immediately and the query methods record
+// the filter, then return an EMPTY result (a harness stand-in, never data) so the target's
+// code after the sink keeps running to completion.
+function emptyCursor() {
+  const cursor = {
+    toArray: async () => [],
+    next: async () => null,
+    hasNext: async () => false,
+    forEach: async () => {},
+    close: async () => {},
+    count: async () => 0,
+    [Symbol.asyncIterator]: async function* () {},
+  };
+  for (const chain of ['limit', 'skip', 'sort', 'project', 'filter', 'batchSize', 'hint']) {
+    cursor[chain] = () => cursor;
+  }
+  return cursor;
+}
+
+function installMongo(state, installed) {
+  const mongodb = tryRequire('mongodb');
+  if (mongodb && mongodb.Collection && mongodb.Collection.prototype) {
+    if (mongodb.MongoClient && mongodb.MongoClient.prototype) {
+      mongodb.MongoClient.prototype.connect = function () {
+        return Promise.resolve(this);
+      };
+      mongodb.MongoClient.prototype.close = function () {
+        return Promise.resolve();
+      };
+    }
+    const proto = mongodb.Collection.prototype;
+    for (const name of ['find', 'aggregate']) {
+      proto[name] = function (filter) {
+        state.record('CWE-943', `mongodb.${name}`, filter, nosqlTainted(state, filter));
+        return emptyCursor();
+      };
+    }
+    for (const name of [
+      'findOne',
+      'countDocuments',
+      'deleteOne',
+      'deleteMany',
+      'updateOne',
+      'updateMany',
+      'findOneAndUpdate',
+      'findOneAndDelete',
+    ]) {
+      proto[name] = function (filter) {
+        state.record('CWE-943', `mongodb.${name}`, filter, nosqlTainted(state, filter));
+        return Promise.resolve(name.startsWith('count') ? 0 : null);
+      };
+    }
+    installed.push('mongodb');
+  }
+  const mongoose = tryRequire('mongoose');
+  if (mongoose && mongoose.Query && mongoose.Query.prototype) {
+    // No database in the jail. dvws-node models/db.js calls createConnection(<unset env var>)
+    // at require time, which THROWS before any handler runs; and a real connect would retry
+    // forever while queries buffer. So: connections open nothing, queries resolve empty.
+    const createConnection = mongoose.createConnection.bind(mongoose);
+    mongoose.createConnection = () => createConnection(); // no URI = an unopened connection
+    mongoose.connect = () => Promise.resolve(mongoose);
+    const qproto = mongoose.Query.prototype;
+    qproto.exec = function () {
+      const op = String(this.op || '');
+      return Promise.resolve(op === 'find' ? [] : /count/i.test(op) ? 0 : null);
+    };
+    if (mongoose.Model) mongoose.Model.prototype.save = function () { return Promise.resolve(this); };
+    for (const name of ['find', 'findOne', 'countDocuments', 'deleteOne', 'deleteMany', 'where']) {
+      const original = qproto[name];
+      if (typeof original !== 'function') continue;
+      qproto[name] = function (filter, ...rest) {
+        if (filter && typeof filter === 'object') {
+          state.record('CWE-943', `mongoose.${name}`, filter, nosqlTainted(state, filter));
+        }
+        return original.call(this, filter, ...rest);
+      };
+    }
+    installed.push('mongoose');
+  }
+}
+
+// Reflected unescaped output (CWE-79) and XML injection (CWE-91), mirroring _oracle.py's
+// werkzeug Response hook: the WHOLE canary (``<x>`` probe intact, i.e. not escaped) is in the
+// body written to an HTTP response. Content type decides which: an XML type is CWE-91, a
+// JSON / plain-text / binary type is neither (the browser will not parse it as markup), any
+// other (HTML, or unset) is CWE-79. Covers Express's res.send/res.json, which end here.
+// Proves tainted input reaches the response UNESCAPED; not DOM-based or stored XSS.
+const NON_MARKUP_TYPES = /^(application\/(json|octet-stream|pdf)|text\/(plain|csv)|image\/)/i;
+const XML_TYPES = /^(application|text)\/([\w.+-]*\+)?xml/i;
+
+function installHttpResponse(state, installed) {
+  const http = require('http');
+  const proto = http.ServerResponse && http.ServerResponse.prototype;
+  if (!proto) return;
+  const observe = (chunk, res) => {
+    if (chunk == null || typeof chunk === 'function') return;
+    if (!state.contains(chunk)) return;
+    let type = '';
+    try {
+      type = String((res.getHeader && res.getHeader('content-type')) || '');
+    } catch {
+      type = '';
+    }
+    if (NON_MARKUP_TYPES.test(type)) return;
+    const cwe = XML_TYPES.test(type) ? 'CWE-91' : 'CWE-79';
+    state.record(cwe, 'http.ServerResponse', chunk, state.containsFull(chunk));
+  };
+  // Open redirect (CWE-601): the canary is in the HOST of an absolute Location (scheme://HOST
+  // or //HOST), i.e. the attacker picks where the user goes. A fixed host with the canary only
+  // in the path/query (https://trusted/login?next=...) or a same-site path is not open.
+  // Express res.redirect() -> res.location() -> setHeader('Location').
+  const setHeader = proto.setHeader;
+  proto.setHeader = function (name, value) {
+    if (String(name).toLowerCase() === 'location' && state.contains(value)) {
+      const host = /^\s*(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)/i.exec(String(value));
+      state.record('CWE-601', 'http.ServerResponse.location', value, !!host && state.contains(host[1]));
+    }
+    return setHeader.call(this, name, value);
+  };
+  for (const name of ['write', 'end']) {
+    const original = proto[name];
+    if (typeof original !== 'function') continue;
+    proto[name] = function (chunk, ...rest) {
+      observe(chunk, this);
+      return original.call(this, chunk, ...rest);
+    };
+  }
+  installed.push('http.response');
+}
+
+// A target whose dependencies include a NATIVE addon (bcrypt, libxmljs, sqlite3, ...) cannot
+// load in the jail when the builder fell back to `npm install --ignore-scripts` (no compiled
+// .node binding): the very first require() of the flagged module throws "Could not locate the
+// bindings file" before any sink can be reached. Such a module is replaced by an inert stub
+// (every property/call/construct returns the stub; never thenable) so the target's OWN code
+// still loads and runs to its sink. A stub is never a sink: no hook is ever installed on it,
+// so it cannot fire anything, only stop masking the real one. Stubs are listed in `hooks`
+// as "stub:<module>" for the record.
+const NATIVE_LOAD_ERROR =
+  /Could not locate the bindings file|\.node['"]?\s*$|\.node'|node-pre-gyp|NODE_MODULE_VERSION|was compiled against a different Node|invalid ELF header|Cannot find module '[^']*\.node'/m;
+
+function inertStub(name) {
+  const target = function () {};
+  let proxy;
+  const handler = {
+    get(_t, prop) {
+      if (prop === 'then') return undefined; // never a thenable: `await stub` resolves at once
+      if (prop === Symbol.toPrimitive) return () => '';
+      if (prop === 'toString' || prop === 'valueOf') return () => `[ono stub ${name}]`;
+      if (prop === '__esModule') return false;
+      return proxy;
+    },
+    apply() {
+      return proxy;
+    },
+    construct() {
+      return proxy;
+    },
+    set() {
+      return true;
+    },
+  };
+  proxy = new Proxy(target, handler);
+  return proxy;
+}
+
+function installNativeStubs(state, installed) {
+  const Module = require('module');
+  const originalLoad = Module._load;
+  const stubs = new Map();
+  Module._load = function (request, parent, isMain) {
+    try {
+      return originalLoad.call(this, request, parent, isMain);
+    } catch (err) {
+      const message = String((err && err.message) || err);
+      // Only a PACKAGE (bare specifier) is stubbed, never the compiled .node file itself: a
+      // stubbed binding under the package's real JS wrapper leaves callback-style calls
+      // (bcrypt.compare -> binding.compare(..., cb)) waiting forever. The failed .node load
+      // propagates to the package's own require, which is stubbed whole instead.
+      const bare = !request.startsWith('.') && !request.startsWith('/');
+      if (bare && NATIVE_LOAD_ERROR.test(message)) {
+        if (!stubs.has(request)) {
+          stubs.set(request, inertStub(request));
+          installed.push(`stub:${request}`);
+        }
+        return stubs.get(request);
+      }
+      throw err;
+    }
+  };
+}
+
 function installHooks(state) {
   const installed = [];
   const installers = [
+    installNativeStubs, // first: later hooks' tryRequire() of a native-backed driver needs it
     installChildProcess,
     installEvalLike,
     installPathModule,
     installFs,
     installHttp,
     installSql,
+    installSequelize,
+    installMongo,
+    installHttpResponse,
     installDeserialization,
   ];
   for (const installer of installers) {
@@ -647,6 +910,9 @@ function runOracle(config, root) {
   let pocError = '';
   let pocExit = 0;
   let finished = false;
+  let exitCode = null; // set when the PoC itself asked to exit
+  const ignoredExits = [];
+
   const started = process.hrtime.bigint();
 
   return new Promise((resolve) => {
@@ -668,6 +934,8 @@ function runOracle(config, root) {
         hits: state.hits,
         hits_truncated: state.truncated,
         hooks: installedHooks,
+        ignored_exits: ignoredExits.slice(0, 10),
+        exit_code: exitCode,
         poc_exit: pocExit,
         poc_error: pocError,
         poc_stdout: chunks.stdout.join('').slice(-TAIL_CHARS),
@@ -690,9 +958,38 @@ function runOracle(config, root) {
       finalize();
     }
 
+    // A target that calls process.exit() when its database is unreachable (dvws-node
+    // models/passphrase.js: `sequelize.authenticate().catch(() => process.exit(1))`) would kill
+    // the oracle before it reports - and, racing the PoC's request, before the sink runs. An
+    // exit from TARGET code while the PoC runs is an environment artifact of the network-less
+    // jail: it is ignored and recorded. An exit from the PoC ends the run (result first).
+    process.exit = (code = 0) => {
+      // Whose exit is it? The INNERMOST in-repo frame decides: the PoC calling target code
+      // that then exits still puts a PoC frame further down the stack.
+      const caller = state.repoStack()[0];
+      if (finished || !state.active || (caller && isPoc(caller.file))) {
+        exitCode = Number(code);
+        finalize();
+      } else {
+        ignoredExits.push(`${caller ? `${caller.file}:${caller.line}` : 'a dependency'} exit(${code})`);
+      }
+    };
+
     process.once('uncaughtException', onUncaught);
     process.once('unhandledRejection', onUncaught);
     process.once('beforeExit', finalize);
+
+    // A target that opens DB connections retrying forever (dvws-node: mongoose, sequelize)
+    // never lets the process exit by itself, and a jail timeout kills it before the result
+    // line is printed. So: finish shortly after the finding's own sink fires, and in any case
+    // report at the watchdog, set by the host a few seconds before its timeout.
+    const done = () => {
+      if (exitCode == null) exitCode = 0;
+      finalize();
+    };
+    const family = familyOf(String(config.cwe || ''));
+    state.onSink = (cwe) => family.has(cwe) && setTimeout(done, 250);
+    if (config.watchdog_ms > 0) setTimeout(done, config.watchdog_ms).unref();
 
     state.active = true;
     try {
@@ -722,7 +1019,10 @@ function main(argv, root) {
       error: `${err && err.name ? err.name : 'Error'}: ${err && err.message ? err.message : err}`,
     }))
     .then((result) => {
-      process.stdout.write(RESULT_MARKER + JSON.stringify(result) + '\n');
+      // Exit once the result line is flushed: nothing after it matters, and a server the PoC
+      // left open would otherwise keep Node alive until the jail kills it (exit 137, 60 s).
+      const code = result && result.exit_code != null ? result.exit_code : 0;
+      process.stdout.write(RESULT_MARKER + JSON.stringify(result) + '\n', () => realExit(code));
     });
 }
 

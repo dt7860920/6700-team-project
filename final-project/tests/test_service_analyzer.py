@@ -257,7 +257,7 @@ def test_max_candidates_bounds_model_calls(repo: Target, workspace: Path) -> Non
     analyzer = _analyzer(_settings(workspace, max_candidates=2, planner_enabled=False), model)
     analyzer.run("s", repo, ScanOptions())
     assert model.n_calls == 2
-    assert analyzer.last_report is not None and analyzer.last_report.budget_limit == 2 * 8
+    assert analyzer.last_report is not None and analyzer.last_report.budget_limit == 2 * 9
 
 
 def test_semgrep_results_feed_the_orchestrator_when_available(
