@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import sys
+
 import uvicorn
+from pydantic import ValidationError
 
 from ono.config import get_settings
 
 
 def main() -> None:
-    settings = get_settings()
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        # Settings validation (e.g. a profile missing a required env var) raises a
+        # pydantic ValidationError with a 15+ line traceback that buries the one
+        # useful line. Print just the message(s) and exit non-zero instead.
+        for error in exc.errors():
+            sys.stderr.write(f"ono: invalid configuration: {error['msg']}\n")
+        sys.exit(1)
     reload = settings.environment == "local"
     uvicorn.run(
         "ono.api:app",
