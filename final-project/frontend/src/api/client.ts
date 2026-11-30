@@ -7,6 +7,7 @@ import type {
   InfoResponse,
   Me,
   Scan,
+  ScanListResponse,
   ScanRequest,
   SourceCheck,
   TargetsResponse,
@@ -73,6 +74,18 @@ export const api = {
     request<Scan>("/scans", { method: "POST", body: JSON.stringify(body) }),
   getScan: (scanId: string) => request<Scan>(`/scans/${scanId}`),
   getFindings: (scanId: string) => request<Finding[]>(`/scans/${scanId}/findings`),
+
+  /**
+   * Page of past scans, newest first (the history dashboard). Behind the same auth as the
+   * other read endpoints; we opt OUT of the auto-redirect so the history page can show a
+   * sign-in prompt in place of bouncing the browser to GitHub.
+   */
+  listScans: (limit = 50, offset = 0) =>
+    request<ScanListResponse>(
+      `/scans?limit=${limit}&offset=${offset}`,
+      undefined,
+      { redirectOn401: false },
+    ),
 
   /** Current signed-in GitHub login, or null when signed out / auth disabled. */
   me: async (): Promise<Me | null> => {

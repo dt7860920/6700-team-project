@@ -3,6 +3,7 @@ import { Route, Routes, useNavigate } from "react-router-dom";
 import { api, ApiError, redirectToLogin } from "./api/client";
 import type { InfoResponse, Me, SourceCheck, TargetSummary } from "./api/types";
 import { Sidebar, type ScanSummary } from "./components/Sidebar";
+import { HistoryPage } from "./pages/HistoryPage";
 import { NewScanPage } from "./pages/NewScanPage";
 import { ScanPage } from "./pages/ScanPage";
 import { useScan } from "./hooks/useScan";
@@ -136,6 +137,7 @@ export default function App() {
           activeScanId={scan.scan?.scan_id ?? null}
           onNew={onNew}
           onSelect={(id) => navigate(`/scan/${id}`)}
+          onHistory={() => navigate("/history")}
           authRequired={!!info?.auth_required}
           info={info}
           me={me}
@@ -171,6 +173,16 @@ export default function App() {
             }
           />
           <Route path="/scan/:scanId" element={<ScanPage scan={scan} targets={targets} />} />
+          <Route
+            path="/history"
+            element={
+              <HistoryPage
+                authRequired={!!info?.auth_required}
+                signedIn={!!me}
+                onSignIn={redirectToLogin}
+              />
+            }
+          />
         </Routes>
       </main>
     </div>
