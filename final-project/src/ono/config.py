@@ -150,6 +150,34 @@ class Settings(BaseSettings):
         description="Length of the rate-limit window in seconds.",
     )
 
+    # -- Hardening: request-body cap + browser security headers (issues #116, #117) ---
+    # Starlette buffers the whole request body before pydantic's field caps run, so a
+    # byte-level wall in front of the app (mirroring the Executor's BodyLimitMiddleware)
+    # is what actually bounds memory. The legit bodies are small: repo_url <= 2048 and a
+    # snippet <= 20000 chars, so 256 KiB is comfortably above them.
+    max_request_body_kb: int = Field(
+        default=256,
+        ge=1,
+        le=65536,
+        description=(
+            "Request-body cap (KiB) on the main app. Larger bodies get 413 before they are "
+            "buffered or parsed. Above the field caps (repo_url 2048, snippet 20000 chars)."
+        ),
+    )
+    security_csp: str = Field(
+        default=(
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "connect-src 'self'; worker-src 'self' blob:; object-src 'none'; "
+            "base-uri 'self'; frame-ancestors 'none'"
+        ),
+        description=(
+            "Content-Security-Policy sent on every response. The default allows the same-origin "
+            "SPA plus the jsdelivr CDN that Swagger UI (/docs) loads from; tighten per deployment."
+        ),
+    )
+
     max_verifier_retries: int = Field(
         default=3,
         ge=1,
@@ -213,6 +241,24 @@ class Settings(BaseSettings):
         description=(
             "Where scans/findings live. 'memory' is lost on restart (default, what tests and "
             "the mock backend use); 'sqlite' is a durable single file under data_dir."
+        ),
+    )
+    # -- Bounded in-memory retention (issue #115): the dict store only ever grew ------
+    scan_store_max_scans: int = Field(
+        default=1000,
+        ge=1,
+        le=1_000_000,
+        description=(
+            "Cap on scans retained by the in-memory store; the oldest are evicted once it is "
+            "crossed (with their findings). Only affects scan_store='memory'; sqlite is durable."
+        ),
+    )
+    scan_store_ttl_s: float | None = Field(
+        default=None,
+        ge=1.0,
+        description=(
+            "Optional max age (seconds) for a scan in the in-memory store; older scans are "
+            "evicted on the next write. None = cap-only eviction. Memory store only."
         ),
     )
     learning_enabled: bool = Field(

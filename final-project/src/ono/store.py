@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -36,20 +37,69 @@ class ScanStore(Protocol):
 
 
 class InMemoryScanStore:
-    """Thread-safe dict-backed store. Lost on restart - fine for the skeleton."""
+    """Thread-safe dict-backed store. Lost on restart - fine for the skeleton.
 
-    def __init__(self) -> None:
+    Bounded (issue #115): without eviction a long-running server accumulates every scan and
+    finding forever. ``max_scans`` caps the number retained (the oldest are dropped first) and
+    an optional ``ttl_s`` drops scans older than that age. Eviction runs on every write and
+    takes the scan's findings with it, so the three dicts cannot grow without limit. The
+    durable :class:`SqliteScanStore` is unaffected (it is meant to retain everything).
+
+    Insertion order (Python dicts preserve it) is the eviction order; :meth:`put_scan` moves an
+    updated scan to the most-recent end so a re-put scan is not evicted as if it were stale.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_scans: int | None = None,
+        ttl_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_scans is not None and max_scans < 1:
+            msg = "max_scans must be >= 1 or None"
+            raise ValueError(msg)
+        if ttl_s is not None and ttl_s <= 0:
+            msg = "ttl_s must be > 0 or None"
+            raise ValueError(msg)
         self._lock = threading.Lock()
         self._scans: dict[str, Scan] = {}
         self._findings_by_scan: dict[str, list[Finding]] = {}
         self._findings: dict[str, Finding] = {}
+        self._inserted_at: dict[str, float] = {}  # scan_id -> clock() when last put
+        self._max_scans = max_scans
+        self._ttl_s = ttl_s
+        self._clock = clock
 
     def put_scan(self, scan: Scan, findings: list[Finding]) -> None:
         with self._lock:
+            # Drop any prior copy so re-inserting moves the scan to the most-recent end.
+            if scan.scan_id in self._scans:
+                self._forget(scan.scan_id)
             self._scans[scan.scan_id] = scan
             self._findings_by_scan[scan.scan_id] = list(findings)
+            self._inserted_at[scan.scan_id] = self._clock()
             for finding in findings:
                 self._findings[finding.finding_id] = finding
+            self._evict()
+
+    def _forget(self, scan_id: str) -> None:
+        """Remove a scan and its findings from every index. Caller holds the lock."""
+        self._scans.pop(scan_id, None)
+        self._inserted_at.pop(scan_id, None)
+        for finding in self._findings_by_scan.pop(scan_id, []):
+            self._findings.pop(finding.finding_id, None)
+
+    def _evict(self) -> None:
+        """Enforce the TTL then the cap. Caller holds the lock."""
+        if self._ttl_s is not None:
+            cutoff = self._clock() - self._ttl_s
+            for scan_id in [sid for sid, t in self._inserted_at.items() if t < cutoff]:
+                self._forget(scan_id)
+        if self._max_scans is not None:
+            while len(self._scans) > self._max_scans:
+                oldest = next(iter(self._scans))  # insertion order = eviction order
+                self._forget(oldest)
 
     def update_scan(self, scan_id: str, change: Callable[[Scan], Scan]) -> Scan | None:
         """Replace the record with ``change(current)`` under the lock; None if unknown."""

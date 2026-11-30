@@ -212,6 +212,64 @@ def test_spa_ui_mounts() -> None:
         assert 'id="root"' in ui.text  # the React mount point
 
 
+# ---------------------------------------------------------------------------
+# Hardening: docs gating + security headers (issue #117), body limit (#116)
+# ---------------------------------------------------------------------------
+
+
+def _settings(**overrides: Any) -> Settings:
+    base: dict[str, Any] = {
+        "_env_file": None,
+        "model_backend": "mock",
+        "build_info_pr_lookup": False,
+    }
+    base.update(overrides)
+    return Settings(**base)
+
+
+def test_docs_are_served_outside_production() -> None:
+    with TestClient(create_app(_settings(environment="local"), mount_ui=False)) as c:
+        assert c.get("/docs").status_code == 200
+        assert c.get("/redoc").status_code == 200
+        assert c.get("/openapi.json").status_code == 200
+
+
+def test_docs_are_withdrawn_in_production() -> None:
+    with TestClient(create_app(_settings(environment="production"), mount_ui=False)) as c:
+        assert c.get("/docs").status_code == 404
+        assert c.get("/redoc").status_code == 404
+        assert c.get("/openapi.json").status_code == 404
+        # the API itself still works in production
+        assert c.get("/health").status_code == 200
+
+
+def test_security_headers_are_present_on_every_response() -> None:
+    with TestClient(create_app(_settings(cookie_secure=True), mount_ui=False)) as c:
+        h = c.get("/health").headers
+        assert h["x-content-type-options"] == "nosniff"
+        assert h["x-frame-options"] == "DENY"
+        assert "default-src 'self'" in h["content-security-policy"]
+        assert "frame-ancestors 'none'" in h["content-security-policy"]
+        assert "max-age=" in h["strict-transport-security"]  # HSTS over TLS
+
+
+def test_hsts_is_omitted_without_tls() -> None:
+    # cookie_secure=False models plain-http dev: HSTS would be meaningless/harmful there.
+    with TestClient(create_app(_settings(cookie_secure=False), mount_ui=False)) as c:
+        h = c.get("/health").headers
+        assert "strict-transport-security" not in h
+        assert h["x-content-type-options"] == "nosniff"  # the rest still apply
+
+
+def test_oversized_request_body_is_rejected_with_413() -> None:
+    # A 1 KiB cap keeps the test fast; a legit scan body is well under it.
+    with TestClient(create_app(_settings(max_request_body_kb=1), mount_ui=False)) as c:
+        ok = c.post("/scans", json={"target_id": "pygoat"})
+        assert ok.status_code == 202, ok.text
+        big = c.post("/scans", json={"target_id": "x" * 4096})
+        assert big.status_code == 413, big.text
+
+
 async def test_async_client_health(app: object) -> None:
     """pytest-asyncio path, mirroring how scripts/golden_path.py talks to the app."""
     transport = httpx.ASGITransport(app=app)  # type: ignore[arg-type]

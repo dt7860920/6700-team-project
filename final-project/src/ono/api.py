@@ -20,8 +20,14 @@ One process, one published port (8080). OpenAPI docs live at ``/docs``.
   that spend real resources - ``POST /scans`` (clone + Semgrep + model) and
   ``POST /sources/check`` (outbound calls to api.github.com) - are per-IP rate limited and,
   when the flag is on, need a session cookie or ``Authorization: Bearer <AUTH_API_TOKEN>``.
-  Everything else (``/health``, ``/info``, ``/targets``, the read-only scan/finding GETs
-  keyed by unguessable ids, ``/ui``, ``/docs``) stays public.
+  The scan/finding READ GETs (``GET /scans/{id}``, ``/scans/{id}/findings``, ``/findings/{id}``)
+  are behind the same auth gate when the flag is on (issue #114 - the results carry source
+  snippets and exploit PoCs), but not the rate limiter (the UI polls them). Everything else
+  (``/health``, ``/info``, ``/targets``, ``/ui``, and ``/docs`` outside production) stays public.
+
+  Hardening (issues #116, #117): every response carries security headers (nosniff, DENY,
+  a CSP, and HSTS over TLS); the request body is capped (413 before buffering); and
+  ``/docs`` / ``/redoc`` / ``/openapi.json`` are withdrawn when ``environment=production``.
 """
 
 from __future__ import annotations
@@ -37,13 +43,16 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.types import ASGIApp
 
 from ono import __version__
 from ono.analyzer import build_analyzer
-from ono.auth import GUARDS, AuthDep, install_auth
+from ono.auth import GUARDS, READ_GUARDS, AuthDep, install_auth
 from ono.buildinfo import BuildInfoProvider
 from ono.config import Settings, configure_logging, get_settings
 from ono.errors import ScanBusyError
+from ono.executor.app import BodyLimitMiddleware
 from ono.metrics import TEXT_CONTENT_TYPE, build_metrics
 from ono.models import (
     ErrorResponse,
@@ -99,6 +108,34 @@ def _run_sca(body: ScaRequest, settings: Settings) -> ScaReport:
         return scan_dependencies(root, settings=settings)
 
 
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Browser security response headers on every response (issue #117).
+
+    ``X-Content-Type-Options: nosniff`` and ``X-Frame-Options: DENY`` and a
+    Content-Security-Policy are always safe to send. HSTS is emitted only when ``hsts`` is
+    True (``cookie_secure`` - i.e. the deployment is behind TLS): a Strict-Transport-Security
+    header on plain http is at best ignored and, if cached, wrongly pins a client to HTTPS.
+    ``setdefault`` is used so a route that sets its own value (none do today) is not clobbered.
+    """
+
+    def __init__(self, app: ASGIApp, *, csp: str, hsts: bool) -> None:
+        super().__init__(app)
+        self._csp = csp
+        self._hsts = hsts
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Content-Security-Policy", self._csp)
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if self._hsts:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=63072000; includeSubDomains"
+            )
+        return response
+
+
 def create_app(
     settings: Settings | None = None,
     registry: TargetRegistry | None = None,
@@ -116,7 +153,9 @@ def create_app(
     store: ScanStore = (
         SqliteScanStore(settings.data_dir / "scans.sqlite3")
         if settings.scan_store == "sqlite"
-        else InMemoryScanStore()
+        else InMemoryScanStore(
+            max_scans=settings.scan_store_max_scans, ttl_s=settings.scan_store_ttl_s
+        )
     )
     service = ScanService(
         settings=settings,
@@ -153,8 +192,11 @@ def create_app(
             f"Current analyzer backend: `{settings.model_backend}`."
         ),
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        # Issue #117: the interactive docs (and the schema they read) expose the whole API
+        # surface - withdraw them in production, keep them for local/staging development.
+        docs_url="/docs" if not settings.is_production else None,
+        redoc_url="/redoc" if not settings.is_production else None,
+        openapi_url="/openapi.json" if not settings.is_production else None,
         openapi_tags=[
             {"name": "ops", "description": "Health and runtime info."},
             {"name": "targets", "description": "The authorized-target allowlist."},
@@ -167,6 +209,15 @@ def create_app(
     app.state.service = service
     install_auth(app, settings)  # /auth routes + the rate limiter / OAuth client state
     app.state.metrics = metrics
+
+    # -- Hardening middleware (issues #117, #116) -------------------------
+    # Order matters: add_middleware stacks outermost-last, so BodyLimit (added last) is the
+    # outer wall - an oversized body is refused with 413 before anything buffers it - and the
+    # security headers are added just inside it, on every normal response.
+    app.add_middleware(
+        SecurityHeadersMiddleware, csp=settings.security_csp, hsts=settings.cookie_secure
+    )
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_request_body_kb * 1024)
 
     # -- Error mapping ----------------------------------------------------
     @app.exception_handler(UnauthorizedTargetError)
@@ -295,7 +346,11 @@ def create_app(
         "/scans/{scan_id}",
         response_model=Scan,
         tags=["scans"],
-        responses={404: {"model": ErrorResponse}},
+        dependencies=READ_GUARDS,
+        responses={
+            401: {"model": ErrorResponse, "description": "sign-in or bearer required"},
+            404: {"model": ErrorResponse},
+        },
         summary="Live scan record (poll this)",
     )
     async def get_scan(scan_id: str, svc: ServiceDep) -> Scan:
@@ -308,7 +363,11 @@ def create_app(
         "/scans/{scan_id}/findings",
         response_model=list[Finding],
         tags=["scans"],
-        responses={404: {"model": ErrorResponse}},
+        dependencies=READ_GUARDS,
+        responses={
+            401: {"model": ErrorResponse, "description": "sign-in or bearer required"},
+            404: {"model": ErrorResponse},
+        },
         summary="Findings for a scan (empty until it is done)",
     )
     async def get_scan_findings(scan_id: str, svc: ServiceDep) -> list[Finding]:
@@ -321,7 +380,11 @@ def create_app(
         "/findings/{finding_id}",
         response_model=Finding,
         tags=["scans"],
-        responses={404: {"model": ErrorResponse}},
+        dependencies=READ_GUARDS,
+        responses={
+            401: {"model": ErrorResponse, "description": "sign-in or bearer required"},
+            404: {"model": ErrorResponse},
+        },
     )
     async def get_finding(finding_id: str, svc: ServiceDep) -> Finding:
         finding = svc.get_finding(finding_id)
@@ -354,7 +417,9 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:
-        return RedirectResponse(url=UI_PATH if ui_mounted else "/docs")
+        # Prefer the UI; fall back to the docs, or /health when docs are off (production).
+        fallback = "/docs" if not settings.is_production else "/health"
+        return RedirectResponse(url=UI_PATH if ui_mounted else fallback)
 
     if ui_backend == "spa":
         # Serve the built React SPA. html=True makes it return index.html for

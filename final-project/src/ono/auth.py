@@ -383,8 +383,21 @@ async def rate_limited(request: Request) -> None:
 
 AuthDep = Annotated[Principal, Depends(require_auth)]
 GUARDS = [Depends(rate_limited), Depends(require_auth)]
-"""Dependencies for the sensitive routes: the limiter first, so a credential-stuffing flood
-is throttled before any secret comparison runs."""
+"""Dependencies for the sensitive WRITE routes: the limiter first, so a credential-stuffing
+flood is throttled before any secret comparison runs."""
+
+READ_GUARDS = [Depends(require_auth)]
+"""Auth gate for the scan/finding READ routes (issue #114): the same ``require_auth`` as the
+write routes - a no-op while ``auth_required`` is off, a 401/403 wall when it is on - so the
+result surface (source snippets, exploit PoCs, patches) is never world-readable with auth on.
+
+No rate limiter here: these GETs are *polled* by the UI (``GET /scans/{id}`` every second
+while a scan runs), so the per-IP token bucket that guards the expensive writes would throttle
+a legitimate client. The ids are unguessable, and the 404-vs-401 shape already leaks nothing.
+
+TODO(#114 follow-up): this only gates the surface; it does not yet bind a scan to the owner
+who created it. Full per-owner tenancy (persist a ``Principal`` on the ``Scan`` and 403 cross-
+tenant reads) is a larger change - until then any authenticated caller can read any scan."""
 
 
 # ---------------------------------------------------------------------------
