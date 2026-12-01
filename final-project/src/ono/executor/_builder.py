@@ -22,7 +22,8 @@ Everything here runs as an unprivileged user with no host mounts and no Docker s
 only artefact that leaves the builder is the ``<site>`` directory, tarred by the Executor
 and validated like any workspace archive before it reaches a verification jail.
 
-Stdlib only. Python >= 3.11 for ``tomllib`` (the builder image is pinned to 3.13); must stay
+Stdlib only. Runs on Python >= 3.9 (the builder image matches the target's Python; below 3.11
+there is no ``tomllib``, so pyproject.toml/Pipfile are skipped there); must stay
 importable on the host - the Executor imports :func:`manifest_kind` to scan a snapshot's
 member names, and the unit tests exercise the parsers directly.
 """
@@ -32,6 +33,7 @@ from __future__ import annotations
 import configparser
 import contextlib
 import datetime as _dt
+import importlib
 import json
 import os
 import re
@@ -40,12 +42,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from typing import Any
+
+try:  # Python < 3.11 builder image: no tomllib, so pyproject.toml/Pipfile are skipped
+    _tomllib: Any = importlib.import_module("tomllib")
+except ImportError:
+    _tomllib = None
 
 RESULT_MARKER = "ONO_BUILD_RESULT "
 PRIMARY_REQUIREMENTS = "requirements.txt"
@@ -338,9 +344,11 @@ def _pipfile_spec(name: str, value: Any) -> str | None:
 
 
 def _toml(path: str) -> dict[str, Any] | None:
+    if _tomllib is None:
+        return None
     try:
         with open(path, "rb") as fh:
-            return tomllib.load(fh)
+            return _tomllib.load(fh)  # type: ignore[no-any-return]
     except (OSError, ValueError):
         return None
 

@@ -34,7 +34,7 @@ import tempfile
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -44,6 +44,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from ono import __version__
 from ono.config import Settings, configure_logging, get_settings
 from ono.executor.models import (
+    RUNTIME_PATTERN,
     SCAN_ID_PATTERN,
     ExecutorHealth,
     FileContent,
@@ -351,10 +352,12 @@ def create_executor_app(
         # ever reaches select_image - the client can only pick among the images THIS Executor
         # was configured with, never name an image of its own.
         runtime: Annotated[
-            Literal["python", "node", "php"],
+            str,
             Query(
-                description="Jail base image: python (default), node (adds node/npm) or "
-                "php (adds php 8.x + uopz)."
+                pattern=RUNTIME_PATTERN,
+                description="Jail base image: python (default), pythonX.Y (the target's own "
+                "Python, if this Executor allows it), node (adds node/npm) or php (adds php "
+                "8.x + uopz).",
             ),
         ] = "python",
     ) -> SandboxInfo:

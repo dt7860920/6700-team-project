@@ -19,6 +19,7 @@ from dataclasses import dataclass
 # run in CI: no outbound calls, no log noise.
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 os.environ.setdefault("BUILD_INFO_PR_LOOKUP", "false")
+os.environ.setdefault("VERIFIER_PYTHON_ERA", "false")  # no PyPI lookups from the suite
 
 import pytest
 import uvicorn

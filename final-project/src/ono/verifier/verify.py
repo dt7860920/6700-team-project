@@ -70,6 +70,7 @@ from ono.verifier.oracle import (
 )
 from ono.verifier.oracle_js import JsSinkOracle
 from ono.verifier.oracle_php import PhpSinkOracle
+from ono.verifier.python_version import target_python
 
 __all__ = [
     "ExecutorProvider",
@@ -257,7 +258,9 @@ class GradedVerifier:
         elif any(language_of(f.file) == "php" for f in items):
             runtime = "php"
         else:
-            runtime = "python"
+            # The target's own Python, so its pins build and import (see python_version.py).
+            version = target_python(workspace, era=self.settings.verifier_python_era)
+            runtime = f"python{version}" if version else "python"
         report_progress(f"Opening the verifier sandbox for {total} finding(s) ({runtime} jail)")
         # Group findings by the dependency manifest NEAREST each sink, then provision + verify
         # one group at a time. A repo that bundles several independent apps (each with its own

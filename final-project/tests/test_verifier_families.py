@@ -481,3 +481,43 @@ def test_unprovable_cwes_skip_with_a_clear_reason(cwe: str) -> None:
     finding = _finding(cwe, "app.py", 1, 1)
     message = oracle_supports(finding)
     assert "not dynamically provable" in message and skip_reason(cwe)[:20] in message
+
+
+# ---------------------------------------------------------------------------
+# SQL injection through sqlite3.dbapi2 (the module SQLAlchemy's sqlite dialect connects with)
+# ---------------------------------------------------------------------------
+
+_DBAPI2_APP = (
+    "from sqlite3 import dbapi2\n"
+    "DB = dbapi2.connect(':memory:')\n"
+    "def find(name):\n"
+    "    return DB.execute(f\"SELECT '{name}'\").fetchall()\n"
+    "def find_bound(name):\n"
+    "    return DB.execute('SELECT ?', (name,)).fetchall()\n"
+)
+
+
+def test_sqli_through_sqlite3_dbapi2_is_proven(tmp_path: Path) -> None:
+    proven = _prove(
+        tmp_path,
+        {"app.py": _DBAPI2_APP},
+        cwe="CWE-89",
+        sink_file="app.py",
+        sink_line=4,
+        source_line=3,
+        poc="import os\nimport app\napp.find(os.environ['ONO_PAYLOAD'])\n",
+    )
+    assert proven.verified is True and proven.rung >= 3
+
+
+def test_bound_parameter_through_sqlite3_dbapi2_is_not_proven(tmp_path: Path) -> None:
+    proven = _prove(
+        tmp_path,
+        {"app.py": _DBAPI2_APP},
+        cwe="CWE-89",
+        sink_file="app.py",
+        sink_line=6,
+        source_line=5,
+        poc="import os\nimport app\napp.find_bound(os.environ['ONO_PAYLOAD'])\n",
+    )
+    assert proven.verified is False and proven.rung <= 2

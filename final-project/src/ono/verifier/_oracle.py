@@ -48,6 +48,7 @@ ours). Importable on the host: the unit tests exercise it directly.
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
@@ -398,9 +399,11 @@ def _install_hooks(state: _State) -> list[str]:
     sys.addaudithook(_audit_hook(state))
     installed.append("audit")
 
-    for name in ("sqlite3", "psycopg2", "pymysql", "MySQLdb", "psycopg"):
+    # sqlite3.dbapi2 is its own module object: SQLAlchemy's pysqlite dialect connects through
+    # it (``from sqlite3 import dbapi2``), so wrapping only ``sqlite3.connect`` misses its SQL.
+    for name in ("sqlite3", "sqlite3.dbapi2", "psycopg2", "pymysql", "MySQLdb", "psycopg"):
         try:
-            module = __import__(name)
+            module = importlib.import_module(name)
         except Exception:
             continue
         try:

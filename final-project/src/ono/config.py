@@ -17,10 +17,10 @@ import logging
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from loguru import logger
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, StringConstraints, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["local", "staging", "production"]
@@ -232,6 +232,14 @@ class Settings(BaseSettings):
         ge=10.0,
         le=7200.0,
         description="Wall-clock budget for verifying one finding (all attempts together).",
+    )
+    verifier_python_era: bool = Field(
+        default=True,
+        description=(
+            "When a Python target declares no version (.python-version, runtime.txt, Pipfile, "
+            "Dockerfile FROM python:X.Y), date it by its exact pins on PyPI and verify it on "
+            "the Python of that era, so old pins build and import. False = default image."
+        ),
     )
 
     # -- Persistence + the learning loop (Deliverable 3, plan sections 1.5 / 8.6) -----
@@ -519,6 +527,29 @@ class Settings(BaseSettings):
             "combined image, so node-gyp's toolchain (make/g++/python3) is present and native "
             "addons that CAN build do. One uncompilable legacy addon no longer zeroes the "
             "install: the builder falls back to `npm install --ignore-scripts` (see _builder.py)."
+        ),
+    )
+    sandbox_python_versions: list[Annotated[str, StringConstraints(pattern=r"^3\.\d{1,2}$")]] = (
+        Field(
+            default=["3.9", "3.10", "3.11", "3.12", "3.13"],
+            description=(
+                "Python versions a verifier jail may run on (runtime=pythonX.Y picks the oldest "
+                "listed version >= X.Y, else sandbox_image). The builder needs >= 3.9; each "
+                "version pairs sandbox_image_python with sandbox_builder_image_python."
+            ),
+        )
+    )
+    sandbox_image_python: str = Field(
+        default="python:{version}-slim",
+        pattern=r"\{version\}",
+        description="Jail image template for a target's own Python ({version} = e.g. 3.11).",
+    )
+    sandbox_builder_image_python: str = Field(
+        default="ghcr.io/astral-sh/uv:python{version}-bookworm",
+        pattern=r"\{version\}",
+        description=(
+            "Dependency-builder image template paired with sandbox_image_python: same Python, "
+            "plus a compiler toolchain and `uv` (see sandbox_builder_image)."
         ),
     )
     sandbox_mem_mb: int = Field(

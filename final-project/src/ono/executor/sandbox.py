@@ -270,6 +270,12 @@ class JailConfig:
     builder_image_node: str = "nikolaik/python-nodejs:python3.13-nodejs20"
     """Image for the dependency builder of a JS/TS scan - the non-slim combined image, so
     node-gyp's toolchain is present (``sandbox_builder_image_node``)."""
+    python_versions: tuple[str, ...] = ("3.9", "3.10", "3.11", "3.12", "3.13")
+    """Python versions a ``pythonX.Y`` runtime may select (``sandbox_python_versions``)."""
+    image_python: str = "python:{version}-slim"
+    """Jail image template for a ``pythonX.Y`` runtime (``sandbox_image_python``)."""
+    builder_image_python: str = "ghcr.io/astral-sh/uv:python{version}-bookworm"
+    """Builder image template paired with it (``sandbox_builder_image_python``)."""
     mem_mb: int = 1024
     cpus: float = 1.0
     pids_limit: int = 256
@@ -303,6 +309,9 @@ class JailConfig:
             image_php=settings.sandbox_image_php,
             builder_image=settings.sandbox_builder_image,
             builder_image_node=settings.sandbox_builder_image_node,
+            python_versions=tuple(settings.sandbox_python_versions),
+            image_python=settings.sandbox_image_python,
+            builder_image_python=settings.sandbox_builder_image_python,
             mem_mb=settings.sandbox_mem_mb,
             cpus=settings.sandbox_cpus,
             pids_limit=settings.sandbox_pids_limit,
@@ -358,19 +367,33 @@ def load_seccomp_profile(spec: str | None) -> str | None:
 
 
 def select_image(config: JailConfig, runtime: str) -> str:
-    """The image for a sandbox's declared ``runtime``: ``"python"`` (default), ``"node"`` or
-    ``"php"``.
+    """The image for a sandbox's declared ``runtime``: ``"python"`` (default), ``"node"``,
+    ``"php"`` or ``"pythonX.Y"``.
 
     This is the ONLY place a client-influenced value selects a Docker image, and it chooses
-    between exactly the three Executor-configured images (never an arbitrary string from a
-    request) - see ``create_sandbox``'s ``runtime`` query parameter in ``app.py``, which
-    FastAPI's ``Literal`` validation already restricts to these values before this runs.
+    only among Executor-configured images (never an arbitrary string from a request) - see
+    ``create_sandbox``'s ``runtime`` query parameter in ``app.py``, whose pattern already
+    restricts it to these forms. ``pythonX.Y`` asks for the target's own Python, because an
+    old app's pins may neither build nor import on a newer one: it gets the configured
+    template filled with the oldest ALLOWED version at or above X.Y, else the default image.
     """
     if runtime == "node":
         return config.image_node
     if runtime == "php":
         return config.image_php
-    return config.image
+    version = python_fit(config, runtime.removeprefix("python"))
+    return config.image_python.format(version=version) if version else config.image
+
+
+def python_fit(config: JailConfig, wanted: str) -> str | None:
+    """The oldest of ``config.python_versions`` that is >= ``wanted`` ("" -> ``None``)."""
+    if not wanted:
+        return None
+
+    def key(version: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in version.split("."))
+
+    return next((v for v in sorted(config.python_versions, key=key) if key(v) >= key(wanted)), None)
 
 
 def builder_image_for(config: JailConfig, jail_image: str) -> str:
@@ -380,9 +403,18 @@ def builder_image_for(config: JailConfig, jail_image: str) -> str:
     hardened (it only has to run the already-built code), while the builder needs a full
     compiler toolchain so sdist-only packages build, plus ``uv`` for era-correct Python
     resolution. The pairing follows the jail's runtime - a JS/TS jail (``image_node``) gets
-    the Node builder (node-gyp toolchain), everything else the Python builder.
+    the Node builder (node-gyp toolchain), a ``pythonX.Y`` jail the builder for the SAME
+    Python (packages are built for the interpreter that will import them), everything else
+    the default Python builder.
     """
-    return config.builder_image_node if jail_image == config.image_node else config.builder_image
+    if jail_image == config.image_node:
+        return config.builder_image_node
+    if jail_image == config.image:  # the configured pair wins, even if a template matches it
+        return config.builder_image
+    for version in config.python_versions:
+        if jail_image == config.image_python.format(version=version):
+            return config.builder_image_python.format(version=version)
+    return config.builder_image
 
 
 def jail_kwargs(
@@ -1422,8 +1454,9 @@ class SandboxManager:
         to the snapshot directory first) or - the service path - a file the caller
         has already spooled there. **The manager takes ownership of that file**: it is
         renamed to the sandbox's snapshot on success and deleted on any failure. ``runtime``
-        ("python" or "node") picks the base image (see :func:`select_image`) - a scan with
-        any JS/TS finding needs "node" for the WHOLE jail that verifies it.
+        ("python", "pythonX.Y", "node" or "php") picks the base image (see
+        :func:`select_image`) - a scan with any JS/TS finding needs "node" for the WHOLE jail
+        that verifies it.
         """
         if not _SCAN_ID_RE.match(scan_id):
             raise SandboxPathError("scan_id must match " + SCAN_ID_PATTERN)
