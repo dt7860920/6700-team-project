@@ -1,8 +1,20 @@
 # Operation: Negative One - Compose stack.
 #
-# Two services, ONE published port (the app's 8080). Everything else is internal.
+# TLS IS THE DEFAULT. A plain `docker compose up -d` brings up THREE services - the app,
+# the Executor, and the Caddy TLS front door - and the ONLY externally reachable ports are
+# 80 and 443 (Caddy). The app's own :8080 is bound to 127.0.0.1 (loopback) so in-box health
+# checks still work but it is never on the public interface; Caddy reaches it over the
+# Compose network as `app:8080` and is the single public listener.
 #
-#   app       the ONO API + UI (container A). Unprivileged, read-only rootfs.
+#   app       the ONO API + UI (container A). Unprivileged, read-only rootfs. Published on
+#             127.0.0.1:8080 only (set ONO_APP_BIND to change the host interface). Persists
+#             the SQLite scan store to the named volume `ono_data` mounted at /data, so the
+#             read-only rootfs app still has a durable home for <DATA_DIR>/scans.sqlite3.
+#   caddy     the TLS terminator (container E). DEFAULT (no profile). Publishes 80/443 and
+#             reverse-proxies to `app:8080`. On a bare Jetstream IP with no DNS it serves a
+#             self-signed cert from Caddy's internal CA (ONO_TLS_MODE=internal, the default);
+#             set ONO_DOMAIN to a real DNS name and ONO_TLS_MODE to your ACME email for an
+#             automatic publicly-trusted certificate. See Caddyfile.
 #   executor  the sandbox Executor (container C, Deliverable 3 step 3a). PRIVILEGED:
 #             it mounts the host Docker socket so it can spawn one jailed target
 #             container per scan. It is token-authenticated, sits on the `internal`
@@ -11,19 +23,20 @@
 #             network_mode=none, cap_drop=ALL, read-only rootfs, non-root, cgroup
 #             limits (see src/ono/executor/sandbox.py) and never see the socket.
 #
-#   cp .env.example.production .env          # and set EXECUTOR_TOKEN (openssl rand -hex 32)
-#   docker compose up -d --build
+#   make init                                 # writes .env (production/mock profile) + a fresh EXECUTOR_TOKEN
+#   docker compose up -d --build              # app + executor + Caddy (HTTPS on 80/443)
+#   curl -sk https://localhost/health         # -k: the default cert is Caddy's internal CA
+#
+# Plain HTTP for pure local dev (no Caddy, app published on 8080): name just the two core
+# services so Caddy is not started, and bind the app where you want it:
+#
+#   docker compose up -d app executor                       # app on 127.0.0.1:8080, no TLS
+#   ONO_APP_BIND=0.0.0.0 docker compose up -d app executor  # ... reachable on the LAN
 #   curl http://localhost:8080/health
 #
-#   caddy     OPT-IN (`--profile tls`): TLS termination. Publishes 80/443, proxies to the
-#             app, obtains certificates automatically for ONO_DOMAIN (see Caddyfile). With
-#             this profile on, set ONO_APP_BIND=127.0.0.1 so the app's own :8080 is no
-#             longer on the public interface and the proxy is the only published listener:
-#
-#   echo "ONO_DOMAIN=ono.example.org" >> .env;  echo "ONO_APP_BIND=127.0.0.1" >> .env
-#   echo "TRUSTED_PROXY=true" >> .env           # rate limits key on X-Forwarded-For from Caddy
-#   docker compose --profile tls up -d --build  # or: make compose-up-tls
-#   curl https://ono.example.org/health
+# Every third-party image below is pinned by digest (tag + @sha256): a tag can be re-pointed,
+# a digest cannot, so every `up` resolves the identical bytes. To bump one, resolve the new
+# digest (`docker buildx imagetools inspect <image>:<tag>`) and replace both the tag and sha.
 #
 # Why the socket mount is acceptable here, and nowhere else: holding the Docker socket
 # is equivalent to root on the host, so the Executor is kept tiny and audited (one
@@ -35,7 +48,7 @@
 # Optional profile `observability` (plan §8.6 layer 2): Prometheus scrapes the app's
 # /metrics from inside the network and Grafana shows the provisioned dashboard. Both
 # are OFF by default and, when on, bind to the host's loopback only - they are for
-# in-box / SSH-tunnel use and do not widen the published surface (still just :8080).
+# in-box / SSH-tunnel use and do not widen the public surface (still just 80/443).
 #
 #   docker compose --profile observability up -d --build
 #   open http://127.0.0.1:3000     # Grafana (admin / $GRAFANA_ADMIN_PASSWORD, default "admin")
@@ -54,16 +67,25 @@ services:
     environment:
       # How the harness reaches the Executor (step 3b wires the orchestrator to it).
       EXECUTOR_URL: http://executor:8081
+      # Durable by default: the SQLite scan store lives on the `ono_data` volume (below),
+      # so scans/findings survive `docker compose down && up`. Override SCAN_STORE=memory
+      # for an ephemeral stack. DATA_DIR must stay on the mounted volume (the rootfs is
+      # read_only), so <DATA_DIR>/scans.sqlite3 is writable and persistent.
+      SCAN_STORE: ${SCAN_STORE:-sqlite}
+      DATA_DIR: ${DATA_DIR:-/data}
     extra_hosts:
       - "host.docker.internal:host-gateway"   # reach a model server (Ollama) on the host
     ports:
-      # The ONLY published port in the base stack. Behind the `tls` profile set
-      # ONO_APP_BIND=127.0.0.1 so it is reachable from the host only and Caddy's 80/443
-      # become the single public surface.
-      - "${ONO_APP_BIND:-0.0.0.0}:8080:8080"
+      # NOT a public port. Bound to 127.0.0.1 by default so in-box health checks work while
+      # Caddy's 80/443 are the only externally reachable ports. Set ONO_APP_BIND=0.0.0.0 to
+      # publish it on the host interface (plain-HTTP dev: `docker compose up -d app executor`).
+      - "${ONO_APP_BIND:-127.0.0.1}:8080:8080"
     networks:
       - default
       - internal
+    depends_on:
+      executor:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2).status == 200 else 1)"]
@@ -74,6 +96,11 @@ services:
     read_only: true
     tmpfs:
       - /tmp                 # WORKSPACE_DIR=/tmp/ono-workspace (per-scan clones) lives here
+    volumes:
+      # Durable home for the SQLite scan store (and the learning-loop knowledge DB) under a
+      # read_only rootfs. The image creates /data owned by the `ono` user, so this fresh
+      # named volume inherits that ownership and the non-root app can write to it.
+      - ono_data:/data
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -91,8 +118,13 @@ services:
       # The shared secret. `.env` must define EXECUTOR_TOKEN (the service refuses to
       # start without one); the `:?` makes `docker compose up` fail loudly if it is unset.
       EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN must be set in .env}
-      # Jail limits (defaults shown; see Settings.sandbox_* for the full list).
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python:3.13-slim}
+      # Jail + builder images, pinned by digest (docker-py pulls the `repo@sha256` form, so
+      # the human-readable tag lives in the trailing comment). See Settings.sandbox_* for the
+      # full list; to bump, resolve the new digest with `docker buildx imagetools inspect`.
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}                       # python:3.13-slim
+      SANDBOX_IMAGE_NODE: ${SANDBOX_IMAGE_NODE:-nikolaik/python-nodejs@sha256:ef37897d6366a5e510782b6f708106c5e4e447975036d898295542647c155d6b}     # python3.13-nodejs20-slim
+      SANDBOX_BUILDER_IMAGE: ${SANDBOX_BUILDER_IMAGE:-ghcr.io/astral-sh/uv@sha256:47965cdc9d53a515f68f78241161c901e70051ce428f12e791bd7fe19f6a631a} # python3.13-bookworm
+      SANDBOX_BUILDER_IMAGE_NODE: ${SANDBOX_BUILDER_IMAGE_NODE:-nikolaik/python-nodejs@sha256:5cc87d5994bb7a757597c749b056a26bcaf2049a27dec399568656aa2076af9a} # python3.13-nodejs20
       SANDBOX_MEM_MB: ${SANDBOX_MEM_MB:-1024}
       SANDBOX_CPUS: ${SANDBOX_CPUS:-1.0}
       SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-256}
@@ -131,29 +163,25 @@ services:
       - ALL
 
   caddy:
-    # Opt-in TLS front door: `docker compose --profile tls up -d`. Not started by a plain
-    # `docker compose up`, so the base stack still works on a host without a domain.
-    image: caddy:2.10.2-alpine
+    # DEFAULT TLS front door (no profile): started by a plain `docker compose up -d`. It is
+    # the only externally reachable listener (80/443). To run plain HTTP without it, name just
+    # the core services: `docker compose up -d app executor` (see the header).
+    image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     container_name: ono-caddy
-    profiles: ["tls"]
     depends_on:
       app:
         condition: service_healthy
     environment:
-      # The site address in the Caddyfile: a DNS name (automatic public certificate) or the
-      # bare IP together with `tls internal` uncommented in the Caddyfile. Checked by the
-      # command below rather than with `${VAR:?}` so the base stack (profile off) never
-      # needs it.
-      ONO_DOMAIN: ${ONO_DOMAIN:-}
-    command:
-      - sh
-      - -c
-      - |
-        if [ -z "$$ONO_DOMAIN" ]; then
-          echo "ONO_DOMAIN must be set in .env for the tls profile (a DNS name, or the bare IP with 'tls internal' in the Caddyfile)" >&2
-          exit 1
-        fi
-        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+      # Caddy site address. Default `:443` serves HTTPS for ANY host, which fits a bare
+      # Jetstream floating IP with no DNS. Set ONO_DOMAIN to a real DNS name for a public
+      # certificate. (Caddy treats a set-but-empty value as an empty site key, so the default
+      # here is the literal `:443`, not an empty string.)
+      ONO_DOMAIN: ${ONO_DOMAIN:-:443}
+      # TLS issuance mode (see Caddyfile). `internal` (default) = Caddy's own CA signs a
+      # self-signed cert (works for a bare IP; browsers warn once / use `curl -k`). Set it to
+      # your ACME email together with a real ONO_DOMAIN for an automatic public certificate.
+      ONO_TLS_MODE: ${ONO_TLS_MODE:-internal}
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     ports:
       - "80:80"              # ACME HTTP-01 + redirect to https
       - "443:443"
@@ -174,7 +202,7 @@ services:
 
   # -- Optional observability profile (off unless --profile observability) ------------
   prometheus:
-    image: prom/prometheus:v3.4.1
+    image: prom/prometheus:v3.4.1@sha256:9abc6cf6aea7710d163dbb28d8eeb7dc5baef01e38fa4cd146a406dd9f07f70d
     container_name: ono-prometheus
     profiles: ["observability"]
     command:
@@ -196,7 +224,7 @@ services:
       - no-new-privileges:true
 
   grafana:
-    image: grafana/grafana-oss:12.0.2
+    image: grafana/grafana-oss:12.0.2@sha256:b5b59bfc7561634c2d7b136c4543d702ebcc94a3da477f21ff26f89ffd4214fa
     container_name: ono-grafana
     profiles: ["observability"]
     environment:
@@ -222,6 +250,7 @@ services:
       - no-new-privileges:true
 
 volumes:
+  ono_data:          # durable SQLite scan store + knowledge DB (app's DATA_DIR=/data)
   prometheus-data:
   grafana-data:
   caddy_data:

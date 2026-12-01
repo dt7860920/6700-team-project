@@ -1,0 +1,25 @@
+# gitleaks configuration for the CI secret scan (see .github/workflows/ci.yml, the
+# `gitleaks` job). It extends the stock gitleaks ruleset and allowlists the project's
+# test fixtures and env examples, which deliberately carry FAKE, placeholder secrets so
+# the scan stays focused on real leaks:
+#
+#   * final-project/tests/** and the root tests/** hold intentional fake secrets used as
+#     SAST/detection inputs (e.g. a dummy "stripe" key in test_sast.py).
+#   * .env.example.* ship every setting with EMPTY secret values (never a real one); the
+#     real .env is git-ignored and never committed.
+#
+# Everything else is scanned normally. To bump the embedded default ruleset, upgrade the
+# gitleaks-action pin in ci.yml.
+
+title = "ONO gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures and env examples carry placeholder secrets, not real credentials."
+paths = [
+  '''final-project/tests/.*''',
+  '''(^|/)tests/.*''',
+  '''\.env\.example\..*''',
+]

@@ -13,6 +13,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .ono-workspace/
+.ono-data/
+backups/
+deploy.log
 tests/
 scripts/
 *.md
