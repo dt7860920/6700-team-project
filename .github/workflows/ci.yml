@@ -1,9 +1,8 @@
 name: CI
 
 # GitHub only runs workflows from .github/workflows/ at the repository root, so this one
-# file covers both projects in the repo:
+# file drives the project, which lives in final-project/:
 #   ono-*     Operation: Negative One, the final project, in final-project/
-#   hw-*      the Homework package (src/team_project) at the repository root
 #
 # Every action is pinned to a full commit SHA (a tag can be moved; a SHA cannot).
 # To upgrade one, look up the new release's commit and replace both the SHA and the comment.
@@ -186,50 +185,3 @@ jobs:
       - name: Clean up
         if: always()
         run: docker rm -f ono-rel || true
-
-  # ---------------------------------------------------------------------------
-  # Homework package (repository root: src/team_project)
-  # ---------------------------------------------------------------------------
-  hw-quality:
-    name: "HW package: lint · types"
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: "3.13"
-          cache-dependency-glob: uv.lock
-      - run: uv sync --extra dev --frozen
-      - run: uv run ruff check src/ tests/
-      - run: uv run ruff format --check src/ tests/
-      - run: uv run mypy src/
-
-  hw-test:
-    name: "HW package: tests (py${{ matrix.python-version }})"
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.13", "3.14"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          python-version: "${{ matrix.python-version }}"
-          cache-dependency-glob: uv.lock
-      - run: uv sync --extra dev --frozen
-
-      - name: Lint with ruff
-        run: uv run ruff check
-
-      - name: Check formatting with ruff
-        run: uv run ruff format --check
-
-      - name: Type-check with mypy
-        run: uv run mypy src/
-
-      - name: Test with pytest
-        run: uv run pytest

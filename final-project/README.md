@@ -142,14 +142,17 @@ Interactive documentation is generated from the code at **`/docs`** (Swagger UI)
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Liveness → `{"status":"ok"}` |
+| `GET` | `/ready` | Readiness: **200** when every dependency this backend needs (the model endpoint and the sandbox Executor on the `service` backend; nothing on `mock`) is reachable, **503** otherwise. The gate an orchestrator waits on before sending traffic |
 | `GET` | `/info` | App name, version, environment, model backend (no secrets) |
 | `GET` | `/targets` | The authorized-target allowlist |
 | `POST` | `/sources/check` | Check that a GitHub URL points to a public repo within the configured size limit and report GitHub-detected languages. Per-IP rate limited (**429** + `Retry-After`); needs a session or bearer when `AUTH_REQUIRED=true` (**401**). |
+| `POST` | `/sca` | Software Composition Analysis: scan inline dependency manifests against OSV.dev and return known-vulnerable (CVE/GHSA) and malicious (`MAL-`) findings. Per-IP rate limited; needs a session or bearer when `AUTH_REQUIRED=true` (**401**). Responses carry `Cache-Control: no-store` |
 | `POST` | `/scans` | Start a scan in the background using an allowlisted `target_id` or public `repo_url` with `authorized_to_scan: true`. **401** without a credential when `AUTH_REQUIRED=true`; **403** for an unknown id; **422** if repository validation fails; **429** if rate limited or busy. |
 | `GET` | `/auth/github/login` | "Sign in with GitHub": 302 to GitHub (scope `read:user`) with a CSRF `state` cookie; `?next=/path` returns there afterwards |
 | `GET` | `/auth/github/callback` | The OAuth callback registered with GitHub; exchanges the code server-side, sets the `ono_session` cookie, redirects to `next` |
 | `GET` | `/auth/me` | `{"login": ...}` from the session cookie, or **401** |
 | `POST` | `/auth/logout` | Clears the session cookie (**204**) |
+| `GET` | `/scans` | Paginated, newest-first list of your scans (the history view): each row carries id, target, status, timestamps, findings count and a per-rung histogram. `limit` (≤200) and `offset` page it. Owner-scoped; `Cache-Control: no-store` |
 | `GET` | `/scans/{scan_id}` | The **live** scan record: `status` (`queued → running → done \| failed`), `progress` (what it is doing now), `events` (activity log), `pipeline` (stage results so far), `findings_count`, `message` |
 | `GET` | `/scans/{scan_id}/findings` | Findings for a scan (empty until it is `done`) |
 | `GET` | `/findings/{finding_id}` | One finding. `finding_id` is unique per scan; the `fingerprint` field is the same for the same sink across scans, so use it to compare scans |
@@ -162,13 +165,36 @@ BASE=http://localhost:8080
 curl -s $BASE/health
 # {"status":"ok"}
 
+# Readiness gate: 200 when the backends are reachable (always 200 on the mock backend), else 503
+curl -s -o /dev/null -w '%{http_code}\n' $BASE/ready
+# 200
+curl -s $BASE/ready | python -m json.tool
+# {"ready": true, "checks": [...]}
+
+curl -s $BASE/info | python -m json.tool
+# {"app_name": "Operation: Negative One", "version": "0.3.0", "environment": "local", "model_backend": "mock", ...}
+
 curl -s $BASE/targets | python -m json.tool
 # {"targets": [{"target_id": "pygoat", "name": "OWASP PyGoat", "kind": "practice-app", ...}, ...]}
+
+# Check that a GitHub URL is a public, in-size-limit repo before scanning it
+curl -s -X POST $BASE/sources/check -H 'content-type: application/json' \
+     -d '{"repo_url": "https://github.com/OWASP/NodeGoat"}' | python -m json.tool
+# {"repository": "OWASP/NodeGoat", "scan_ready": true, "languages": [...], ...}
+
+# Software Composition Analysis: check dependency manifests against OSV.dev
+curl -s -X POST $BASE/sca -H 'content-type: application/json' \
+     -d '{"manifests": {"requirements.txt": "flask==0.5\n"}}' | python -m json.tool
+# {"status": "ok", "findings": [{"package": "flask", "vuln_ids": ["CVE-..."], ...}], ...}
 
 # Start a scan of an authorized target: 202 Accepted, the scan runs in the background
 curl -s -X POST $BASE/scans -H 'content-type: application/json' \
      -d '{"target_id": "pygoat"}' | python -m json.tool
 # {"scan_id": "scn_…", "status": "queued", "progress": "Waiting for a free scan worker", ...}
+
+# List your scans, newest first (the history view); page with limit/offset
+curl -s "$BASE/scans?limit=20&offset=0" | jq '{total, scans: [.scans[].scan_id]}'
+# {"total": 1, "scans": ["scn_…"]}
 
 # Poll the live record until status is "done" or "failed"
 curl -s $BASE/scans/<scan_id> | jq '{status, progress, findings_count, pipeline: [.pipeline[].stage]}'

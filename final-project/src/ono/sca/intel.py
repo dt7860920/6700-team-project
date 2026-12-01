@@ -30,7 +30,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from ono.sca.osv import Transport
+from ono.retry import RetryPolicy, retry_call
+from ono.sca.osv import FEED_RETRY, Transport, feed_retry_after, is_ephemeral_feed_error
 
 log = logging.getLogger(__name__)
 
@@ -100,11 +101,13 @@ class IntelClient:
         epss_api_url: str = "https://api.first.org/data/v1",
         timeout_s: float = 20.0,
         transport: Transport | None = None,
+        retry_policy: RetryPolicy = FEED_RETRY,
     ) -> None:
         self.kev_url = kev_url
         self.epss_api_url = epss_api_url.rstrip("/")
         self.timeout_s = max(1.0, float(timeout_s))
         self._transport = transport or _urllib_transport
+        self._retry = retry_policy
 
     # -- public API -------------------------------------------------------
 
@@ -194,7 +197,18 @@ class IntelClient:
 
     def _get(self, url: str) -> Any:
         try:
-            raw = self._transport(url, None, self.timeout_s)
+            raw = retry_call(
+                lambda: self._transport(url, None, self.timeout_s),
+                retry_on=is_ephemeral_feed_error,
+                policy=self._retry,
+                on_retry=lambda n, exc, delay: log.info(
+                    "intel transient failure (%s); retry %d in %.2fs",
+                    type(exc).__name__,
+                    n,
+                    delay,
+                ),
+                retry_after=feed_retry_after,
+            )
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise _IntelError(f"request to {url} failed: {exc}") from exc
         except Exception as exc:  # a fake/other transport may raise anything; stay contained

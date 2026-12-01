@@ -3,14 +3,60 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from urllib.parse import urlsplit
 
 import httpx
 
+from ono.retry import RetryPolicy, retry_call
 from ono.targets import Target
 
+log = logging.getLogger(__name__)
+
 GITHUB_API = "https://api.github.com"
+
+# Retry ephemeral failures with jittered backoff - the same policy the model and Executor
+# clients use (:mod:`ono.retry`). Only the read-only (idempotent) metadata GETs below are
+# retried: a timeout, a refused connection or a 502/503/504 gateway error. A 404/403/3xx is a
+# definite answer the caller handles, and GitHub is never mutated here, so nothing unsafe is
+# repeated.
+_GITHUB_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.2, max_delay_s=5.0)
+_RETRY_STATUSES = frozenset({502, 503, 504})
+
+
+def _is_transient_github(exc: Exception) -> bool:
+    """True for the transient transport failures a read-only GitHub GET may safely retry."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in _RETRY_STATUSES
+    # A refused connection or a timeout before any response arrived: safe to repeat a GET.
+    return isinstance(exc, (httpx.ConnectError, httpx.TimeoutException))
+
+
+def _get_with_retry(client: httpx.Client, url: str) -> httpx.Response:
+    """GET ``url``, retrying only ephemeral failures (timeout, connection refused, 502/503/504).
+
+    Any other status is returned unchanged for the caller to interpret (404 not found, 403 rate
+    limit, 3xx moved). Once retries are exhausted the underlying ``httpx`` error propagates and is
+    mapped to a :class:`SourceCheckError` by :func:`check_public_github_repo`.
+    """
+
+    def attempt() -> httpx.Response:
+        response = client.get(url)
+        if response.status_code in _RETRY_STATUSES:
+            response.raise_for_status()  # -> HTTPStatusError, retried by _is_transient_github
+        return response
+
+    return retry_call(
+        attempt,
+        retry_on=_is_transient_github,
+        policy=_GITHUB_RETRY,
+        on_retry=lambda n, exc, delay: log.info(
+            "GitHub transient failure (%s); retry %d in %.2fs", type(exc).__name__, n, delay
+        ),
+    )
+
+
 SUPPORTED_LANGUAGES = frozenset(
     {
         "Python",
@@ -85,7 +131,7 @@ def check_public_github_repo(repo_url: str, *, max_clone_mb: int) -> dict[str, o
             follow_redirects=False,
             headers={"Accept": "application/vnd.github+json", "User-Agent": "ONO-source-check"},
         ) as client:
-            response = client.get(api_url)
+            response = _get_with_retry(client, api_url)
             if response.status_code == 404:
                 raise SourceCheckError("Repository not found or not public.")
             if response.status_code in (301, 302, 307, 308):
@@ -104,7 +150,7 @@ def check_public_github_repo(repo_url: str, *, max_clone_mb: int) -> dict[str, o
                     f"GitHub reports this repository at {size_kb // 1024} MB; "
                     f"the current scan limit is {max_clone_mb} MB."
                 )
-            languages_response = client.get(f"{api_url}/languages")
+            languages_response = _get_with_retry(client, f"{api_url}/languages")
             languages_response.raise_for_status()
             raw_languages = languages_response.json()
             if not isinstance(raw_languages, dict):

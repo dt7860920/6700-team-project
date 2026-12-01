@@ -13,6 +13,7 @@ into :class:`~ono.sca.osv.OsvClient`, so nothing ever touches the network. Cover
 from __future__ import annotations
 
 import json
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from ono.api import create_app
 from ono.config import Settings
+from ono.retry import RetryPolicy
 from ono.sca import OsvClient, scan_dependencies
 from ono.sca import scan as sca_scan
 from ono.sca.manifests import (
@@ -407,6 +409,47 @@ def test_per_package_fallback_when_querybatch_fails(tmp_path: Path) -> None:
     report = scan_dependencies(tmp_path, settings=settings, client=client)
     assert report.status == "ok"
     assert report.findings[0].vuln_ids == ["CVE-x"]
+
+
+# ---------------------------------------------------------------------------
+# (f) Ephemeral-failure retry on the outbound OSV calls (shared ono.retry policy)
+# ---------------------------------------------------------------------------
+
+# No-delay policy so the retry tests run instantly and deterministically.
+_FAST_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.0, max_delay_s=0.0)
+
+
+def test_osv_retries_ephemeral_503_then_succeeds() -> None:
+    db = {("PyPI", "flask", "0.5"): [_vuln_record("CVE-x", aliases=["CVE-x"], fixed="1.0")]}
+    base = FakeTransport(db)
+    attempts = {"n": 0}
+
+    def flaky(url: str, body: bytes | None, timeout_s: float) -> bytes:
+        attempts["n"] += 1
+        if attempts["n"] == 1:  # first querybatch call answers 503, then recovers
+            raise urllib.error.HTTPError(url, 503, "overloaded", {}, None)  # type: ignore[arg-type]
+        return base(url, body, timeout_s)
+
+    client = OsvClient(base_url="https://osv.test", transport=flaky, retry_policy=_FAST_RETRY)
+    result = client.query([("PyPI", "flask", "0.5")])
+    # 3 transport calls: querybatch (503, retried), querybatch (ok), then the /v1/vulns hydrate.
+    assert attempts["n"] == 3
+    assert result.reason == ""
+    assert ("PyPI", "flask", "0.5") in result.vulns
+
+
+def test_osv_does_not_retry_permanent_404() -> None:
+    attempts = {"n": 0}
+
+    def not_found(url: str, body: bytes | None, timeout_s: float) -> bytes:
+        attempts["n"] += 1
+        raise urllib.error.HTTPError(url, 404, "nope", {}, None)  # type: ignore[arg-type]
+
+    client = OsvClient(base_url="https://osv.test", transport=not_found, retry_policy=_FAST_RETRY)
+    result = client.query([("PyPI", "flask", "0.5")])
+    # One batch attempt + one per-package fallback attempt, neither retried (404 is permanent).
+    assert attempts["n"] == 2
+    assert result.vulns == {} and result.reason
 
 
 # ---------------------------------------------------------------------------
