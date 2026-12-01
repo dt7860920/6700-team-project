@@ -341,6 +341,17 @@ class Scan(BaseModel):
 
     scan_id: str = Field(examples=["scn_6f1d9c0a2b4e"])
     target_id: str
+    owner: str = Field(
+        default="",
+        description=(
+            "Opaque identity of the principal that created the scan, used to enforce per-owner "
+            "access control on every read (issue #114 follow-up). A signed-in caller is "
+            "'session:<login>', a static-bearer caller is 'bearer', and an anonymous caller is "
+            "'anon:<opaque-cookie-id>'. Empty for scans created in-process (the Gradio UI, "
+            "scripts, tests) where no HTTP principal exists. Only the owner may read the scan, "
+            "its findings and its SCA section."
+        ),
+    )
     target_name: str | None = Field(
         default=None, description="Display name for the selected source."
     )

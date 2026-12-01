@@ -792,7 +792,8 @@ def run_semgrep(root: Path, rulesets: Iterable[str]) -> dict[str, object]:
     raw_errors = data.get("errors")
     errors: list[object] = raw_errors if isinstance(raw_errors, list) else []
     if errors:
-        log.warning("sast(semgrep): %d error(s) reported, e.g. %r", len(errors), errors[0])
+        # Count only: a semgrep error object embeds the offending file path (plan §10).
+        log.warning("sast(semgrep): %d error(s) reported", len(errors))
     if not data["results"]:
         # No results is only evidence of a clean target when the run completed: a crash
         # (e.g. a semgrep-core segfault), a fatal error or a failing exit code with nothing

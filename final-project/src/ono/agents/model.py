@@ -220,10 +220,10 @@ class ModelClient:
             if send_tools and self._protocol == "auto" and _rejects_tools(exc):
                 with self._lock:
                     self._protocol = "text"
+                # Log the decision only, not the endpoint's error body (plan §10 hygiene).
                 log.warning(
-                    "agents: endpoint rejected native tool calling (%s); using the text "
-                    "protocol from now on",
-                    exc,
+                    "agents: endpoint rejected native tool calling; using the text "
+                    "protocol from now on"
                 )
                 reply = self._post(messages, None, temperature)
             else:
@@ -316,8 +316,13 @@ class ModelClient:
         return response
 
     def _log_retry(self, attempt: int, exc: Exception, delay_s: float) -> None:
+        # Log the failure *type* only: the exception message can embed the endpoint's response
+        # body, which must never reach the logs (plan §10 logging hygiene).
         log.warning(
-            "model endpoint transient failure (%s); retry %d in %.2fs", exc, attempt, delay_s
+            "model endpoint transient failure (%s); retry %d in %.2fs",
+            type(exc).__name__,
+            attempt,
+            delay_s,
         )
 
 

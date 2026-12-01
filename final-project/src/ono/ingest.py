@@ -68,7 +68,8 @@ def ingest_target(
 def write_snippet(code: str, workspace: Path) -> Path:
     path = workspace / SNIPPET_FILE
     path.write_text(code, encoding="utf-8")
-    log.info("ingest: wrote inline snippet (%d chars) to %s", len(code), path)
+    # Log a size only - never the snippet path or its contents (plan §10 logging hygiene).
+    log.info("ingest: wrote inline snippet (%d chars)", len(code))
     return workspace
 
 
@@ -89,7 +90,7 @@ def fetch_source(source: str, dest: Path, *, clone_timeout_s: float, max_clone_m
     if size_mb > max_clone_mb:
         msg = f"snapshot is {size_mb:.0f} MB, above max_clone_mb={max_clone_mb}; aborting"
         raise IngestError(msg)
-    log.info("ingest: snapshot ready at %s (%.1f MB)", dest, size_mb)
+    log.info("ingest: snapshot ready (%.1f MB)", size_mb)
     return dest
 
 
@@ -98,7 +99,7 @@ def copy_snapshot(src: Path, dest: Path) -> None:
     shutil.copytree(
         src, dest, dirs_exist_ok=True, symlinks=False, ignore=shutil.ignore_patterns(".git")
     )
-    log.info("ingest: copied local snapshot %s", src)
+    log.info("ingest: copied local snapshot")
 
 
 def clone_repo(source: str, dest: Path, *, timeout_s: float) -> None:
@@ -121,7 +122,8 @@ def clone_repo(source: str, dest: Path, *, timeout_s: float) -> None:
         str(dest),
     ]
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false"}
-    log.info("ingest: cloning %s (depth 1, timeout %.0fs)", source, timeout_s)
+    # Never log the repo URL (plan §10): the source can be a user-supplied public GitHub URL.
+    log.info("ingest: cloning repository (depth 1, timeout %.0fs)", timeout_s)
     try:
         proc = subprocess.run(  # fixed argv, no shell; source comes from the allowlist
             cmd, capture_output=True, text=True, timeout=timeout_s, env=env, check=False
@@ -190,4 +192,4 @@ def dir_size_bytes(root: Path) -> int:
 def cleanup_workspace(workspace: Path) -> None:
     """Remove the per-scan workspace. Never raises - cleanup must not mask the scan result."""
     shutil.rmtree(workspace, ignore_errors=True)
-    log.debug("ingest: removed workspace %s", workspace)
+    log.debug("ingest: removed workspace")

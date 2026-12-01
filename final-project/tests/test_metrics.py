@@ -25,6 +25,8 @@ from test_api import start_and_wait
 
 EXPECTED_FAMILIES = {
     "ono_build_info",
+    "ono_scan_requests_total",
+    "ono_scan_request_latency_seconds",
     "ono_scans_total",
     "ono_scan_duration_seconds",
     "ono_findings_total",
@@ -141,6 +143,20 @@ def test_scan_through_the_mock_backend_populates_the_metrics(client: TestClient)
     # The mock backend makes no model calls.
     assert value(table, "ono_model_requests_total", outcome="ok") == 0.0
     assert value(table, "ono_model_latency_seconds_count") == 0.0
+
+
+def test_post_scans_request_is_measured_by_outcome_and_latency(client: TestClient) -> None:
+    """Observability gap #9: the POST /scans *route* (not just the finished scan) has request
+    count/outcome and latency metrics, so a route SLO can read the entry point's health."""
+    start_and_wait(client, {"target_id": "pygoat"})  # one accepted request
+    assert client.post("/scans", json={"target_id": "nope"}).status_code == 403  # one rejected
+
+    table = samples(client.get("/metrics").text)
+    assert value(table, "ono_scan_requests_total", outcome="accepted") >= 1.0
+    assert value(table, "ono_scan_requests_total", outcome="rejected") >= 1.0
+    assert value(table, "ono_scan_requests_total", outcome="error") == 0.0
+    # Latency is observed for every POST /scans request (both the accept and the reject).
+    assert value(table, "ono_scan_request_latency_seconds_count") >= 2.0
 
 
 def test_failed_scan_is_counted_as_failed(settings: Settings) -> None:

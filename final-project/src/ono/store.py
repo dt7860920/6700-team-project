@@ -34,8 +34,8 @@ class ScanStore(Protocol):
     def get_scan(self, scan_id: str) -> Scan | None: ...
     def get_findings(self, scan_id: str) -> list[Finding] | None: ...
     def get_finding(self, finding_id: str) -> Finding | None: ...
-    def list_scans(self, limit: int, offset: int) -> list[Scan]: ...
-    def count_scans(self) -> int: ...
+    def list_scans(self, limit: int, offset: int, owner: str | None = None) -> list[Scan]: ...
+    def count_scans(self, owner: str | None = None) -> int: ...
 
 
 class InMemoryScanStore:
@@ -126,15 +126,26 @@ class InMemoryScanStore:
         with self._lock:
             return self._findings.get(finding_id)
 
-    def list_scans(self, limit: int, offset: int) -> list[Scan]:
-        """Newest-first page of scans (ordered by ``created_at`` descending)."""
+    def list_scans(self, limit: int, offset: int, owner: str | None = None) -> list[Scan]:
+        """Newest-first page of scans (ordered by ``created_at`` descending).
+
+        When ``owner`` is given, only that owner's scans are returned (per-owner access
+        control, issue #114 follow-up); ``None`` lists every scan (in-process callers).
+        """
         with self._lock:
-            ordered = sorted(self._scans.values(), key=lambda s: s.created_at, reverse=True)
+            values = (
+                self._scans.values()
+                if owner is None
+                else [s for s in self._scans.values() if s.owner == owner]
+            )
+            ordered = sorted(values, key=lambda s: s.created_at, reverse=True)
         return ordered[offset : offset + limit]
 
-    def count_scans(self) -> int:
+    def count_scans(self, owner: str | None = None) -> int:
         with self._lock:
-            return len(self._scans)
+            if owner is None:
+                return len(self._scans)
+            return sum(1 for s in self._scans.values() if s.owner == owner)
 
 
 class SqliteScanStore:
@@ -159,6 +170,7 @@ class SqliteScanStore:
                 CREATE TABLE IF NOT EXISTS scans (
                     scan_id TEXT PRIMARY KEY,
                     created_at REAL NOT NULL,
+                    owner TEXT NOT NULL DEFAULT '',
                     data TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS findings (
@@ -170,6 +182,11 @@ class SqliteScanStore:
                 CREATE INDEX IF NOT EXISTS findings_by_scan ON findings(scan_id, ordinal);
                 """
             )
+            # Additive schema ensure for databases created before per-owner access control
+            # (issue #114 follow-up): add the ``owner`` column in place rather than migrating.
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(scans)")}
+            if "owner" not in columns:
+                self._conn.execute("ALTER TABLE scans ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         with self._lock:
@@ -178,9 +195,9 @@ class SqliteScanStore:
     def put_scan(self, scan: Scan, findings: list[Finding]) -> None:
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO scans (scan_id, created_at, data) VALUES (?, ?, ?) "
-                "ON CONFLICT(scan_id) DO UPDATE SET data = excluded.data",
-                (scan.scan_id, scan.created_at.timestamp(), scan.model_dump_json()),
+                "INSERT INTO scans (scan_id, created_at, owner, data) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(scan_id) DO UPDATE SET data = excluded.data, owner = excluded.owner",
+                (scan.scan_id, scan.created_at.timestamp(), scan.owner, scan.model_dump_json()),
             )
             self._conn.execute("DELETE FROM findings WHERE scan_id = ?", (scan.scan_id,))
             self._conn.executemany(
@@ -232,16 +249,33 @@ class SqliteScanStore:
             ).fetchone()
         return Finding.model_validate_json(row["data"]) if row is not None else None
 
-    def list_scans(self, limit: int, offset: int) -> list[Scan]:
-        """Newest-first page of scans (the ``created_at`` column drives the order)."""
+    def list_scans(self, limit: int, offset: int, owner: str | None = None) -> list[Scan]:
+        """Newest-first page of scans (the ``created_at`` column drives the order).
+
+        When ``owner`` is given, only that owner's scans are returned (per-owner access
+        control, issue #114 follow-up); ``None`` lists every scan (in-process callers).
+        """
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT data FROM scans ORDER BY created_at DESC, scan_id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
-            ).fetchall()
+            if owner is None:
+                rows = self._conn.execute(
+                    "SELECT data FROM scans ORDER BY created_at DESC, scan_id DESC "
+                    "LIMIT ? OFFSET ?",
+                    (limit, offset),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT data FROM scans WHERE owner = ? "
+                    "ORDER BY created_at DESC, scan_id DESC LIMIT ? OFFSET ?",
+                    (owner, limit, offset),
+                ).fetchall()
         return [Scan.model_validate_json(r["data"]) for r in rows]
 
-    def count_scans(self) -> int:
+    def count_scans(self, owner: str | None = None) -> int:
         with self._lock:
-            row = self._conn.execute("SELECT COUNT(*) AS n FROM scans").fetchone()
+            if owner is None:
+                row = self._conn.execute("SELECT COUNT(*) AS n FROM scans").fetchone()
+            else:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM scans WHERE owner = ?", (owner,)
+                ).fetchone()
         return int(row["n"])

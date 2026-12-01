@@ -15,6 +15,8 @@ are closed enums (``status``, ``severity``, ``rung``, ``verified``, ``result``, 
 Metric                               Type       Labels
 ------------------------------------ ---------- ------------------------------------
 ono_build_info                       Info       version, model_backend
+ono_scan_requests_total              Counter    outcome (accepted | rejected | error)
+ono_scan_request_latency_seconds     Histogram  -
 ono_scans_total                      Counter    target, status (done | failed)
 ono_scan_duration_seconds            Histogram  -
 ono_findings_total                   Counter    severity, rung, verified
@@ -73,6 +75,17 @@ MODEL_LATENCY_BUCKETS: tuple[float, ...] = (
 )  # fmt: skip
 """One ``/chat/completions`` round-trip; the request timeout is 120 s."""
 
+SCAN_REQUEST_LATENCY_BUCKETS: tuple[float, ...] = (
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
+)  # fmt: skip
+"""``POST /scans`` is an *accept-and-queue* handler: it returns 202 without running the scan,
+so the request itself should be fast (the admission + record write). Distinct from
+``ono_scan_duration_seconds``, which times the whole background scan."""
+
+ScanRequestOutcome = Literal["accepted", "rejected", "error"]
+"""Outcome of a ``POST /scans`` request: ``accepted`` (202), ``rejected`` (a 4xx the client
+caused - unknown target 403, bad source 422, busy 429), ``error`` (an unexpected 5xx)."""
+
 
 class Metrics:
     """The application's collectors plus the helpers that move them.
@@ -123,6 +136,22 @@ class Metrics:
             ["result"],
             registry=self.registry,
         )
+        # -- POST /scans request (the main route; distinct from the background scan) ------
+        # The SLO for the service's main entry point is the request outcome/latency of
+        # ``POST /scans`` itself, not the duration of the finished background scan
+        # (``ono_scan_duration_seconds``). These two series are what a route SLO rule reads.
+        self.scan_requests_total = Counter(
+            "ono_scan_requests",
+            "POST /scans requests by outcome (accepted | rejected | error).",
+            ["outcome"],
+            registry=self.registry,
+        )
+        self.scan_request_latency = Histogram(
+            "ono_scan_request_latency_seconds",
+            "Latency of the POST /scans request handler (admission + record write, not the scan).",
+            buckets=SCAN_REQUEST_LATENCY_BUCKETS,
+            registry=self.registry,
+        )
         self.active_scans = Gauge(
             "ono_active_scans", "Scans running on a worker right now.", registry=self.registry
         )
@@ -149,6 +178,8 @@ class Metrics:
             registry=self.registry,
         )
         # Pre-create the closed-enum series so rate()/increase() have a zero to start from.
+        for outcome in ("accepted", "rejected", "error"):
+            self.scan_requests_total.labels(outcome=outcome)
         for result in ("pass", "fail", "skip"):
             self.verifier_results_total.labels(result=result)
         for outcome in ("ok", "error"):
@@ -178,6 +209,11 @@ class Metrics:
                 rung=str(finding.rung),
                 verified="true" if finding.verified else "false",
             ).inc()
+
+    def scan_request(self, *, outcome: ScanRequestOutcome, latency_s: float) -> None:
+        """Record one ``POST /scans`` request (its outcome and handler latency)."""
+        self.scan_requests_total.labels(outcome=outcome).inc()
+        self.scan_request_latency.observe(max(0.0, latency_s))
 
     def verifier_results(self, *, passed: int, failed: int, skipped: int) -> None:
         self.verifier_results_total.labels(result="pass").inc(passed)

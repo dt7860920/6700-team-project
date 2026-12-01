@@ -304,7 +304,8 @@ def finding_from_verdict(
             hop_file = _norm_path(str(hop.get("file") or file))
             hop_line = _as_int(hop.get("line"), default=0)
             if hop_line < 1 or not ledger.has_line(hop_file, hop_line):
-                log.info("analyst: dropping unread trace hop %s:%s", hop_file, hop_line)
+                # Never log the hop's file path (plan §10: no target file names in logs).
+                log.info("analyst: dropping an unread trace hop")
                 continue
             trace.append(
                 TraceStep(
@@ -402,7 +403,8 @@ def reconcile_cwe(cwe: str, title: str) -> str:
         return cwe
     for pattern, replacement in _CWE79_RELABELS:
         if pattern.search(title):
-            log.info("analyst: relabelling CWE-79 as %s from the title %r", replacement, title)
+            # Log the CWE decision only, never the model-produced title text (plan §10).
+            log.info("analyst: relabelling CWE-79 as %s from the finding title", replacement)
             return replacement
     return cwe
 

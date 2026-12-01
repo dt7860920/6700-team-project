@@ -218,7 +218,8 @@ def parse_tree(root: Path, *, deadline_s: float, notes: list[str]) -> list[Modul
             else:
                 module = parse_js(path, rel)
         except Exception as exc:  # a front-end bug on one odd file must not fail the scan
-            log.warning("threat map: failed to lower %s: %s", rel, exc)
+            # Never log the target file path (plan §10); keep the error type only.
+            log.warning("threat map: failed to lower a %s file (%s)", language, type(exc).__name__)
             module = Module(file=rel, language=language, parse_error=str(exc))
         modules.append(module)
     return modules
@@ -375,7 +376,8 @@ def threat_map(
         try:
             analyzed = analyze_module(module)
         except Exception as exc:  # an engine bug on one file must not fail the scan
-            log.warning("threat map: taint analysis failed on %s: %s", module.file, exc)
+            # Never log the target file path (plan §10); keep the error type only.
+            log.warning("threat map: taint analysis failed on a file (%s)", type(exc).__name__)
             module.parse_error = f"taint analysis failed: {exc}"
             result.parse_errors += 1
             continue
