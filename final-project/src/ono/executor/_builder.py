@@ -1009,6 +1009,10 @@ class Build:
         cmd = [
             "npm",
             "ci" if ci else "install",
+            # A PoC only loads the app's runtime tree. devDependencies (test/build tooling)
+            # can overflow the builder's /tmp: cypress's postinstall downloads a ~230 MB
+            # browser there (HOME=/tmp), and the leftover then starves every fallback attempt.
+            "--omit=dev",
             "--no-audit",
             "--no-fund",
             "--loglevel=error",

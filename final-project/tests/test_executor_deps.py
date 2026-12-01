@@ -12,6 +12,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import textwrap
 import time
 from pathlib import Path
@@ -578,6 +579,24 @@ class FakePip:
 
 def _build_config(src: Path, site: Path, **extra: Any) -> dict[str, Any]:
     return {"src": str(src), "site": str(site), "max_bytes": 10_000, "timeout_s": 30, **extra}
+
+
+def test_npm_installs_skip_dev_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every npm attempt (ci, install, --ignore-scripts) omits devDependencies."""
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "package-lock.json").write_text("{}")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "npm error nospc")
+
+    monkeypatch.setattr(_builder.subprocess, "run", fake_run)
+    Build(_build_config(tmp_path, tmp_path / "site"))._install_node("package.json")
+    assert [c[1] for c in calls] == ["ci", "install", "install"]
+    assert all("--omit=dev" in c for c in calls)
 
 
 def test_build_installs_primary_then_secondary(tmp_path: Path) -> None:
