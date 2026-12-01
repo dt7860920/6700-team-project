@@ -395,9 +395,64 @@ No rate limiter here: these GETs are *polled* by the UI (``GET /scans/{id}`` eve
 while a scan runs), so the per-IP token bucket that guards the expensive writes would throttle
 a legitimate client. The ids are unguessable, and the 404-vs-401 shape already leaks nothing.
 
-TODO(#114 follow-up): this only gates the surface; it does not yet bind a scan to the owner
-who created it. Full per-owner tenancy (persist a ``Principal`` on the ``Scan`` and 403 cross-
-tenant reads) is a larger change - until then any authenticated caller can read any scan."""
+Per-owner tenancy (issue #114 follow-up) is enforced on top of this gate by :func:`owner_for`:
+every scan stores the identity that created it and a non-owner read is a 404."""
+
+
+# ---------------------------------------------------------------------------
+# Per-owner access control
+# ---------------------------------------------------------------------------
+
+OWNER_COOKIE = "ono_owner"
+"""Opaque per-browser id for the no-auth / anonymous case (see :func:`owner_for`)."""
+
+OWNER_COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60  # 30 days
+_OWNER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def owner_for(request: Request, response: Response, who: AuthDep) -> str:
+    """The identity a scan is bound to, and that every per-scan read is checked against.
+
+    * a signed-in caller -> ``session:<login>``
+    * a static-bearer caller -> ``bearer`` (all bearer clients share one identity by design;
+      the bearer is a single shared machine credential)
+    * an anonymous caller (the open prototype, ``auth_required`` off) -> ``anon:<token>``,
+      where ``<token>`` is a random, HttpOnly, same-site cookie minted on first use. This gives
+      each browser a stable private identity without a login, so one anonymous client cannot
+      list or read another's scans. It is a *soft* boundary (a cleared cookie starts a new
+      identity); real multi-tenant isolation needs ``auth_required`` and a GitHub session.
+
+    As a side effect it also stamps ``Cache-Control: no-store`` on the response: these are
+    per-user scan results (source snippets, PoCs, patches) that must never be cached.
+    """
+    response.headers["Cache-Control"] = "no-store"
+    if who.kind == "session" and who.login:
+        return f"session:{who.login}"
+    if who.kind == "bearer":
+        return "bearer"
+    existing = request.cookies.get(OWNER_COOKIE)
+    if existing and _OWNER_TOKEN_RE.match(existing):
+        return f"anon:{existing}"
+    token = secrets.token_urlsafe(24)
+    # This cookie is minted only when auth is off (require_auth 401s anonymous callers once
+    # auth_required is on), so it is never a credential - just a per-browser tenancy id for the
+    # open prototype. It is NOT marked Secure on purpose: the open prototype runs over plain
+    # http (cookie_secure may still default on), and a Secure cookie would never round-trip
+    # there, silently giving every request a new identity. Real isolation needs auth_required.
+    response.set_cookie(
+        OWNER_COOKIE,
+        token,
+        max_age=OWNER_COOKIE_MAX_AGE_S,
+        path="/",
+        secure=False,
+        httponly=True,
+        samesite="lax",
+    )
+    return f"anon:{token}"
+
+
+OwnerDep = Annotated[str, Depends(owner_for)]
+"""The caller's owner identity, for the per-scan routes (see :func:`owner_for`)."""
 
 
 # ---------------------------------------------------------------------------

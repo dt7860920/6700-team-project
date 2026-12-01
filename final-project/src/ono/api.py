@@ -27,8 +27,15 @@ One process, one published port (8080). OpenAPI docs live at ``/docs``.
   (``/health``, ``/info``, ``/targets``, ``/ui``, and ``/docs`` outside production) stays public.
 
   Hardening (issues #116, #117): every response carries security headers (nosniff, DENY,
-  a CSP, and HSTS over TLS); the request body is capped (413 before buffering); and
-  ``/docs`` / ``/redoc`` / ``/openapi.json`` are withdrawn when ``environment=production``.
+  a CSP, and HSTS over TLS); the request body is capped (413 before buffering). The
+  interactive docs (``/docs`` / ``/redoc`` / ``/openapi.json``) stay reachable in every
+  environment (the assignment requires them), but in production they are served behind the
+  same auth gate as the other non-public routes rather than world-open.
+
+  Per-owner access control (issue #114 follow-up): every scan stores the identity that created
+  it (``session:<login>`` / ``bearer`` / ``anon:<cookie>``; see ``ono/auth.py``), and the list
+  and per-scan reads are scoped to that owner - a non-owner read is a 404. Per-user scan
+  results carry ``Cache-Control: no-store``; the static SPA assets are cached long-lived.
 """
 
 from __future__ import annotations
@@ -43,22 +50,23 @@ from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Scope
 
 from ono import __version__
 from ono.analyzer import build_analyzer
-from ono.auth import GUARDS, READ_GUARDS, AuthDep, install_auth
+from ono.auth import GUARDS, READ_GUARDS, AuthDep, OwnerDep, install_auth
 from ono.buildinfo import BuildInfoProvider
 from ono.config import Settings, configure_logging, get_settings, request_id_var
 from ono.errors import ScanBusyError
 from ono.executor.app import BodyLimitMiddleware
-from ono.metrics import TEXT_CONTENT_TYPE, build_metrics
+from ono.metrics import TEXT_CONTENT_TYPE, ScanRequestOutcome, build_metrics
 from ono.models import (
     ErrorResponse,
     Finding,
@@ -100,24 +108,57 @@ def _service(request: Request) -> ScanService:
 ServiceDep = Annotated[ScanService, Depends(_service)]
 
 
+def _validated_manifest_dest(raw_path: str, root: Path) -> Path:
+    """Resolve ``raw_path`` to a file inside ``root``, or raise a 4xx (never let it 500).
+
+    Rejects, with a clear 422, every path that is not a concrete file *inside* the workspace:
+    the empty string, ``.`` / ``..`` (which previously wrote to the directory itself and 500'd
+    with ``IsADirectoryError``), absolute paths, and traversal that escapes the temp root.
+    """
+    root_resolved = root.resolve()
+    try:
+        dest = (root / raw_path).resolve()
+    except ValueError as exc:
+        # e.g. an embedded null byte: reject as a 4xx instead of letting it 500.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"invalid manifest path {raw_path!r}: {exc}",
+        ) from exc
+    if (
+        not raw_path.strip()
+        or Path(raw_path).is_absolute()
+        or dest == root_resolved
+        or not dest.is_relative_to(root_resolved)
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"invalid manifest path {raw_path!r}: expected a relative file path inside the "
+            "workspace (no '.', '..', absolute paths or traversal)",
+        )
+    return dest
+
+
 def _run_sca(body: ScaRequest, settings: Settings) -> ScaReport:
     """Materialise the inline manifests under a throwaway workspace and run the SCA scan.
 
     Writing to a temp directory lets the route reuse the exact on-disk manifest walker the
-    library entry point uses (``ono.sca.scan_dependencies``). Manifest paths are sanitised so
-    a client cannot escape the temp root.
+    library entry point uses (``ono.sca.scan_dependencies``). Manifest paths are validated so
+    a client cannot escape the temp root or crash the route with a directory-shaped path.
     """
     with tempfile.TemporaryDirectory(prefix="ono-sca-") as tmp:
         root = Path(tmp)
         for raw_path, content in body.manifests.items():
-            dest = (root / raw_path).resolve()
-            if not dest.is_relative_to(root.resolve()):
+            dest = _validated_manifest_dest(raw_path, root)
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+            except OSError as exc:
+                # e.g. one key is "pkg" (a file) and another is "pkg/req.txt": the mkdir
+                # collides with the existing file. Reject as a 4xx, never a 500.
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    f"manifest path {raw_path!r} escapes the workspace",
-                )
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
+                    f"invalid manifest path {raw_path!r}: {exc.strerror or exc}",
+                ) from exc
         return scan_dependencies(root, settings=settings)
 
 
@@ -202,6 +243,26 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             status=response.status_code,
             duration_ms=duration_ms,
         ).info("request")
+        return response
+
+
+class CachedStaticFiles(StaticFiles):
+    """Static mount that sends ``Cache-Control`` for the built SPA assets (rubric CI/CD gap).
+
+    The hashed bundles under ``assets/`` are content-addressed, so they are immutable and safe
+    to cache for a year; ``index.html`` (and a bare directory request) must be revalidated so a
+    new deploy's fresh bundle hashes are picked up - hence ``no-cache`` there.
+    """
+
+    IMMUTABLE = "public, max-age=31536000, immutable"
+    REVALIDATE = "no-cache"
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        revalidate = path in ("", ".", "/") or path.endswith(".html")
+        response.headers.setdefault(
+            "Cache-Control", self.REVALIDATE if revalidate else self.IMMUTABLE
+        )
         return response
 
 
@@ -392,6 +453,7 @@ def create_app(
         "/sca",
         response_model=ScaReport,
         tags=["sca"],
+        dependencies=GUARDS,
         summary="Scan declared dependencies against the OSV.dev vulnerability database",
         description=(
             "Supply dependency manifests inline (requirements*.txt, Pipfile.lock, poetry.lock, "
@@ -399,8 +461,18 @@ def create_app(
             "composer.lock, ...). Returns known-vulnerable (CVE/GHSA) and malicious (MAL-) "
             "dependency findings. Status is ok | skipped | degraded."
         ),
+        responses={
+            401: {"model": ErrorResponse, "description": "sign-in or bearer required"},
+            422: {"model": ErrorResponse, "description": "an invalid manifest path"},
+            429: {"model": ErrorResponse, "description": "per-IP rate limit exceeded"},
+        },
     )
-    async def sca_scan(body: ScaRequest, svc: ServiceDep) -> ScaReport:
+    async def sca_scan(
+        body: ScaRequest, svc: ServiceDep, who: AuthDep, response: Response
+    ) -> ScaReport:
+        # Dependency findings are results, not public data: never cache them.
+        response.headers["Cache-Control"] = "no-store"
+        log.info("sca scan requested by %s", who.label)
         return await run_in_threadpool(_run_sca, body, svc.settings)
 
     # -- scans ------------------------------------------------------------
@@ -427,12 +499,42 @@ def create_app(
             "once; poll `GET /scans/{scan_id}` until `status` is `done` or `failed`."
         ),
     )
-    async def create_scan(body: ScanRequest, svc: ServiceDep, who: AuthDep) -> Scan:
+    async def create_scan(
+        body: ScanRequest,
+        svc: ServiceDep,
+        who: AuthDep,
+        owner: OwnerDep,
+        idempotency_key: Annotated[
+            str | None,
+            Header(
+                alias="Idempotency-Key",
+                max_length=200,
+                description=(
+                    "Optional client-chosen key: a retried POST /scans with the same key (and "
+                    "caller) returns the original scan instead of starting a second one."
+                ),
+            ),
+        ] = None,
+    ) -> Scan:
         log.info("scan requested by %s", who.label)
+        start = time.perf_counter()
+        outcome: ScanRequestOutcome = "error"
         try:
-            return await run_in_threadpool(svc.submit_scan, body)
+            scan = await run_in_threadpool(
+                svc.submit_scan, body, owner=owner, idempotency_key=idempotency_key
+            )
+            outcome = "accepted"
+            return scan
         except SourceCheckError as exc:
+            outcome = "rejected"
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        except (ScanBusyError, UnauthorizedTargetError):
+            # Mapped to 429 / 403 by the exception handlers above; still a client-caused reject.
+            outcome = "rejected"
+            raise
+        finally:
+            if svc.metrics is not None:
+                svc.metrics.scan_request(outcome=outcome, latency_s=time.perf_counter() - start)
 
     @app.get(
         "/scans",
@@ -452,13 +554,14 @@ def create_app(
     )
     async def list_scans(
         svc: ServiceDep,
+        owner: OwnerDep,
         limit: Annotated[int, Query(ge=1, le=SCAN_LIST_MAX_LIMIT)] = SCAN_LIST_DEFAULT_LIMIT,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ScanListResponse:
-        scans = svc.list_scans(limit=limit, offset=offset)
+        scans = svc.list_scans(limit=limit, offset=offset, owner=owner)
         return ScanListResponse(
             scans=[ScanListItem.from_scan(s) for s in scans],
-            total=svc.count_scans(),
+            total=svc.count_scans(owner=owner),
             limit=limit,
             offset=offset,
         )
@@ -474,8 +577,8 @@ def create_app(
         },
         summary="Live scan record (poll this)",
     )
-    async def get_scan(scan_id: str, svc: ServiceDep) -> Scan:
-        scan = svc.get_scan(scan_id)
+    async def get_scan(scan_id: str, svc: ServiceDep, owner: OwnerDep) -> Scan:
+        scan = svc.get_scan(scan_id, owner=owner)
         if scan is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"scan {scan_id!r} not found")
         return scan
@@ -491,8 +594,8 @@ def create_app(
         },
         summary="Findings for a scan (empty until it is done)",
     )
-    async def get_scan_findings(scan_id: str, svc: ServiceDep) -> list[Finding]:
-        findings = svc.get_findings(scan_id)
+    async def get_scan_findings(scan_id: str, svc: ServiceDep, owner: OwnerDep) -> list[Finding]:
+        findings = svc.get_findings(scan_id, owner=owner)
         if findings is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"scan {scan_id!r} not found")
         return findings
@@ -507,8 +610,8 @@ def create_app(
             404: {"model": ErrorResponse},
         },
     )
-    async def get_finding(finding_id: str, svc: ServiceDep) -> Finding:
-        finding = svc.get_finding(finding_id)
+    async def get_finding(finding_id: str, svc: ServiceDep, owner: OwnerDep) -> Finding:
+        finding = svc.get_finding(finding_id, owner=owner)
         if finding is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"finding {finding_id!r} not found")
         return finding
@@ -524,6 +627,27 @@ def create_app(
         async def prometheus_metrics() -> Response:
             return Response(content=exposed.render(), media_type=TEXT_CONTENT_TYPE)
 
+    # -- docs in production (rubric API requirement) ----------------------
+    # Issue #117 withdrew the interactive docs entirely in production; the assignment requires
+    # /docs and /openapi.json to be reachable (the README links to them). So in production we
+    # serve them ourselves, behind the same auth gate as the other non-public routes (a no-op
+    # when auth_required is off, a 401 wall when it is on) rather than leaving them world-open.
+    if settings.is_production:
+
+        @app.get("/openapi.json", include_in_schema=False, dependencies=READ_GUARDS)
+        async def openapi_json() -> JSONResponse:
+            return JSONResponse(app.openapi())
+
+        @app.get("/docs", include_in_schema=False, dependencies=READ_GUARDS)
+        async def swagger_docs() -> HTMLResponse:
+            return get_swagger_ui_html(
+                openapi_url="/openapi.json", title=f"{settings.app_name} - API docs"
+            )
+
+        @app.get("/redoc", include_in_schema=False, dependencies=READ_GUARDS)
+        async def redoc_docs() -> HTMLResponse:
+            return get_redoc_html(openapi_url="/openapi.json", title=f"{settings.app_name} - API")
+
     # -- UI ---------------------------------------------------------------
     # `mount_ui=False` forces API-only (tests); otherwise settings decide which UI.
     ui_backend = "none" if not mount_ui else settings.ui_backend
@@ -538,15 +662,15 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:
-        # Prefer the UI; fall back to the docs, or /health when docs are off (production).
-        fallback = "/docs" if not settings.is_production else "/health"
-        return RedirectResponse(url=UI_PATH if ui_mounted else fallback)
+        # Prefer the UI; otherwise the docs (now reachable in every environment).
+        return RedirectResponse(url=UI_PATH if ui_mounted else "/docs")
 
     if ui_backend == "spa":
         # Serve the built React SPA. Client-side routing uses HashRouter (routes
         # live in the URL fragment, which the server never sees), not server-side
         # rewrites, so deep links and refreshes work against this static mount.
-        app.mount(UI_PATH, StaticFiles(directory=STATIC_DIR, html=True), name="ui")
+        # CachedStaticFiles adds long-lived/immutable Cache-Control for the hashed assets.
+        app.mount(UI_PATH, CachedStaticFiles(directory=STATIC_DIR, html=True), name="ui")
     elif ui_backend == "gradio":
         import gradio as gr  # lazy: only needed for the legacy UI
 

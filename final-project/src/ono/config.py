@@ -13,6 +13,7 @@ Secrets (``model_service_api_key``, ``executor_token``, ``github_oauth_client_se
 from __future__ import annotations
 
 import contextvars
+import inspect
 import logging
 import sys
 from functools import lru_cache
@@ -826,10 +827,13 @@ class _InterceptHandler(logging.Handler):
             level: str | int = logger.level(record.levelname).name
         except ValueError:
             level = record.levelno
-        # Walk back to the frame that actually logged, so loguru reports the real call site.
-        frame: Any = logging.currentframe()
-        depth = 2
-        while frame is not None and frame.f_code.co_filename == logging.__file__:
+        # Walk back from THIS frame (emit, in this file) through the stdlib ``logging`` frames
+        # to the real caller, so loguru reports the true module/function/line instead of
+        # ``logging:callHandlers`` (observability fix). This is the canonical loguru recipe:
+        # start at depth 0 on emit's own frame and step until we leave logging's own file.
+        frame: Any = inspect.currentframe()
+        depth = 0
+        while frame is not None and (depth == 0 or frame.f_code.co_filename == logging.__file__):
             frame = frame.f_back
             depth += 1
         logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())

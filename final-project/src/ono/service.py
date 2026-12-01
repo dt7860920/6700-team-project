@@ -29,7 +29,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 
 from ono.analyzer import BaseAnalyzer
-from ono.config import Settings
+from ono.config import Settings, request_id_var
 from ono.errors import PipelineError, ScanBusyError
 from ono.metrics import Metrics
 from ono.models import (
@@ -53,6 +53,9 @@ log = logging.getLogger(__name__)
 
 MAX_EVENTS = 200
 """Cap on the per-scan activity log kept in the record (oldest entries are dropped)."""
+
+MAX_IDEMPOTENCY_KEYS = 4096
+"""Cap on remembered idempotency keys per process (oldest are dropped first)."""
 
 
 class _StoreProgress:
@@ -100,6 +103,9 @@ class ScanService:
         self._running: set[str] = set()
         self._queued: set[str] = set()
         self._futures: dict[str, Future[None]] = {}
+        # Idempotency: (owner, key) -> scan_id, so a retried POST /scans with the same
+        # Idempotency-Key returns the original scan instead of starting a second one.
+        self._idempotency: dict[tuple[str, str], str] = {}
         self._closed = False
         # Prometheus collectors (None = metrics disabled). Every hook is a counter
         # increment or a gauge set - never I/O - so they are safe under the lock and on
@@ -107,6 +113,11 @@ class ScanService:
         self._metrics = metrics
 
     # -- Public API ---------------------------------------------------------------
+    @property
+    def metrics(self) -> Metrics | None:
+        """The Prometheus collectors (None when metrics are disabled)."""
+        return self._metrics
+
     @property
     def active_scans(self) -> int:
         with self._lock:
@@ -117,10 +128,19 @@ class ScanService:
         with self._lock:
             return len(self._queued)
 
-    def submit_scan(self, request: ScanRequest) -> Scan:
+    def submit_scan(
+        self,
+        request: ScanRequest,
+        *,
+        owner: str = "",
+        idempotency_key: str | None = None,
+    ) -> Scan:
         """Authorize, create a ``queued`` record, start the scan in the background.
 
-        Returns immediately with the record (poll :meth:`get_scan`).
+        Returns immediately with the record (poll :meth:`get_scan`). ``owner`` is stored on
+        the record so reads can be access-controlled per principal. When ``idempotency_key``
+        is given and a scan already exists for this ``(owner, key)``, that existing scan is
+        returned and no second scan is started.
 
         Raises:
             UnauthorizedTargetError: if ``request.target_id`` is not in the allowlist.
@@ -130,15 +150,26 @@ class ScanService:
         # repository is accepted only after a server-side public GitHub check.
         target = self._resolve_target(request)
 
+        # Capture the originating request id so every background-scan log line carries it.
+        request_id = request_id_var.get()
+
         # 2. Admission: a bounded queue, never an unbounded backlog of model sessions.
         with self._lock:
+            if idempotency_key is not None:
+                existing_id = self._idempotency.get((owner, idempotency_key))
+                if existing_id is not None:
+                    existing = self.store.get_scan(existing_id)
+                    if existing is not None:
+                        return existing
             running, queued = len(self._running), len(self._queued)
             if self._closed or running + queued >= self.max_active_scans + self.max_queued_scans:
                 raise ScanBusyError(running, queued, self.max_active_scans, self.max_queued_scans)
-            scan = self._create_record(target, status="queued")
+            scan = self._create_record(target, status="queued", owner=owner)
+            if idempotency_key is not None:
+                self._remember_idempotency(owner, idempotency_key, scan.scan_id)
             self._queued.add(scan.scan_id)
             self._futures[scan.scan_id] = self._pool.submit(
-                self._worker, scan.scan_id, target, request
+                self._worker, scan.scan_id, target, request, request_id
             )
             self._publish_inflight()
         log.info(
@@ -151,16 +182,22 @@ class ScanService:
         )
         return scan
 
-    def run_scan(self, request: ScanRequest) -> ScanResponse:
+    def run_scan(self, request: ScanRequest, *, owner: str = "") -> ScanResponse:
         """Synchronous variant: authorize, run the pipeline here, persist, return findings.
 
         Raises:
             UnauthorizedTargetError: if ``request.target_id`` is not in the allowlist.
         """
         target = self._resolve_target(request)
-        scan = self._create_record(target, status="running")
+        scan = self._create_record(target, status="running", owner=owner)
         scan, findings = self._execute(scan.scan_id, target, request)
         return ScanResponse(**scan.model_dump(), findings=findings)
+
+    def _remember_idempotency(self, owner: str, key: str, scan_id: str) -> None:
+        """Record ``(owner, key) -> scan_id`` under the lock, bounding the map's size."""
+        self._idempotency[(owner, key)] = scan_id
+        while len(self._idempotency) > MAX_IDEMPOTENCY_KEYS:
+            self._idempotency.pop(next(iter(self._idempotency)))
 
     def check_repository(self, repo_url: str) -> dict[str, object]:
         """Return the public source check shown before the user starts a scan."""
@@ -186,21 +223,44 @@ class ScanService:
             future.result(timeout=timeout)
         return self.store.get_scan(scan_id)
 
-    def get_scan(self, scan_id: str) -> Scan | None:
-        return self.store.get_scan(scan_id)
+    def get_scan(self, scan_id: str, *, owner: str | None = None) -> Scan | None:
+        """Return the scan, or ``None`` if unknown or not owned by ``owner``.
 
-    def get_findings(self, scan_id: str) -> list[Finding] | None:
+        ``owner=None`` disables the ownership check (in-process callers: the UI, scripts,
+        tests). The HTTP API always passes the caller's identity, so a non-owner read gets
+        ``None`` here and a 404 at the route (issue #114 follow-up).
+        """
+        scan = self.store.get_scan(scan_id)
+        if scan is None or (owner is not None and scan.owner != owner):
+            return None
+        return scan
+
+    def get_findings(self, scan_id: str, *, owner: str | None = None) -> list[Finding] | None:
+        if owner is not None:
+            scan = self.store.get_scan(scan_id)
+            if scan is None or scan.owner != owner:
+                return None
         return self.store.get_findings(scan_id)
 
-    def get_finding(self, finding_id: str) -> Finding | None:
-        return self.store.get_finding(finding_id)
+    def get_finding(self, finding_id: str, *, owner: str | None = None) -> Finding | None:
+        finding = self.store.get_finding(finding_id)
+        if finding is None:
+            return None
+        if owner is not None:
+            scan = self.store.get_scan(finding.scan_id)
+            if scan is None or scan.owner != owner:
+                return None
+        return finding
 
-    def list_scans(self, *, limit: int, offset: int) -> list[Scan]:
-        """Newest-first page of scans for the history view (``GET /scans``)."""
-        return self.store.list_scans(limit=limit, offset=offset)
+    def list_scans(self, *, limit: int, offset: int, owner: str | None = None) -> list[Scan]:
+        """Newest-first page of scans for the history view (``GET /scans``).
 
-    def count_scans(self) -> int:
-        return self.store.count_scans()
+        ``owner`` scopes the page to one principal's scans; ``None`` lists all (in-process).
+        """
+        return self.store.list_scans(limit=limit, offset=offset, owner=owner)
+
+    def count_scans(self, owner: str | None = None) -> int:
+        return self.store.count_scans(owner=owner)
 
     def readiness(self) -> ReadyResponse:
         """Probe the external dependencies this backend needs (model endpoint, Executor).
@@ -247,11 +307,12 @@ class ScanService:
             )
 
     # -- Internals ----------------------------------------------------------------
-    def _create_record(self, target: Target, *, status: ScanStatus) -> Scan:
+    def _create_record(self, target: Target, *, status: ScanStatus, owner: str = "") -> Scan:
         queued = status == "queued"
         scan = Scan(
             scan_id=f"scn_{uuid.uuid4().hex[:12]}",
             target_id=target.target_id,
+            owner=owner,
             target_name=target.name,
             languages=list(target.languages),
             status=status,
@@ -268,7 +329,13 @@ class ScanService:
         if self._metrics is not None:
             self._metrics.set_inflight(active=len(self._running), queued=len(self._queued))
 
-    def _worker(self, scan_id: str, target: Target, request: ScanRequest) -> None:
+    def _worker(
+        self, scan_id: str, target: Target, request: ScanRequest, request_id: str = "-"
+    ) -> None:
+        # Carry the originating request id into this worker thread so every log line emitted
+        # while the scan runs shares that id (contextvars do not cross the thread-pool boundary
+        # on their own). Observability gap #7.
+        token = request_id_var.set(request_id)
         with self._lock:
             self._queued.discard(scan_id)
             self._running.add(scan_id)
@@ -282,6 +349,7 @@ class ScanService:
                 self._running.discard(scan_id)
                 self._futures.pop(scan_id, None)
                 self._publish_inflight()
+            request_id_var.reset(token)
 
     def _execute(
         self, scan_id: str, target: Target, request: ScanRequest

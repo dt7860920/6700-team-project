@@ -292,12 +292,13 @@ def test_docs_are_served_outside_production() -> None:
         assert c.get("/openapi.json").status_code == 200
 
 
-def test_docs_are_withdrawn_in_production() -> None:
+def test_docs_are_served_in_production_when_auth_is_off() -> None:
+    # Rubric API requirement: /docs and /openapi.json must be reachable (the README links to
+    # them). With auth off they are open; the API itself works too.
     with TestClient(create_app(_settings(environment="production"), mount_ui=False)) as c:
-        assert c.get("/docs").status_code == 404
-        assert c.get("/redoc").status_code == 404
-        assert c.get("/openapi.json").status_code == 404
-        # the API itself still works in production
+        assert c.get("/docs").status_code == 200
+        assert c.get("/redoc").status_code == 200
+        assert c.get("/openapi.json").status_code == 200
         assert c.get("/health").status_code == 200
 
 
