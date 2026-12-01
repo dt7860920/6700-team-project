@@ -82,17 +82,21 @@ jobs:
             sleep 1
           done
           curl -fsS http://localhost:8080/health | grep -q '"ok"'
+          # Scans are owner-scoped: in the default (no-auth) profile the owner is an anonymous
+          # session cookie, so a client must carry that cookie across requests (a browser does;
+          # curl needs a cookie jar). Persist it so the POSTer can read back its own scan.
+          CJ=/tmp/ono-ci-cookies.txt
           # POST /scans is asynchronous: 202 + scan_id, then poll GET /scans/{id} to "done".
-          scan_id=$(curl -fsS -X POST http://localhost:8080/scans -H 'content-type: application/json' \
+          scan_id=$(curl -fsS -c "$CJ" -b "$CJ" -X POST http://localhost:8080/scans -H 'content-type: application/json' \
             -d '{"target_id":"pygoat"}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["scan_id"])')
           for i in $(seq 1 30); do
-            status=$(curl -fsS "http://localhost:8080/scans/$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+            status=$(curl -fsS -b "$CJ" "http://localhost:8080/scans/$scan_id" | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
             [ "$status" = "done" ] && break
             [ "$status" = "failed" ] && { echo "scan failed"; exit 1; }
             sleep 1
           done
           [ "$status" = "done" ]
-          curl -fsS "http://localhost:8080/scans/$scan_id/findings" | grep -q '"CWE-89"'
+          curl -fsS -b "$CJ" "http://localhost:8080/scans/$scan_id/findings" | grep -q '"CWE-89"'
 
       - name: Container logs
         if: failure()
