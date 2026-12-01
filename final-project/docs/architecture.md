@@ -9,7 +9,9 @@ stores, and every timeout labelled where it sits.
 > run one frozen `qwen2.5-coder:14b`; the deterministic verifier, the orchestrator, the SAST
 > shortlist, the threat map and the SCA are plain code. Everything that runs untrusted
 > target code does so inside a jailed, network-less Docker container spawned by the
-> Executor. Only the app port (`:8080`) is ever published.
+> Executor. **TLS is the default front door:** Caddy terminates HTTPS on 80/443 and is the
+> only externally reachable listener; the app's `:8080` is bound to loopback. The scan store
+> is durable by default (SQLite on a named volume).
 
 ---
 
@@ -24,7 +26,7 @@ flowchart TB
     USER["Analyst / user<br/>(browser)"]
 
     subgraph EDGE["Edge (public)"]
-        CADDY["Caddy — HTTPS 80/443<br/>TLS · HSTS · security headers<br/>(opt-in tls profile)"]
+        CADDY["Caddy — HTTPS 80/443<br/>TLS · HSTS · security headers<br/>(DEFAULT front door; only public ports)"]
     end
 
     subgraph APP["FastAPI app (:8080) — one process"]
@@ -51,11 +53,11 @@ flowchart TB
         DEPS["ephemeral dep-builder (has network for pip)<br/>installs declared deps → shipped read-only into jail<br/>⏱ SANDBOX_DEPS_TIMEOUT_S=300s · ≤ SANDBOX_DEPS_MAX_MB=256"]
     end
 
-    STORE[("Scan store<br/>InMemory (default) or SqliteScanStore<br/>scans + findings, live records")]
+    STORE[("Scan store<br/>SqliteScanStore (default, durable on ono_data volume)<br/>or InMemory · scans + findings, live records")]
     OSV["osv.dev<br/>(batched HTTPS query)"]
 
     USER -->|HTTPS 443| CADDY -->|proxy| API
-    USER -.->|plain HTTP :8080 if no TLS| API
+    USER -.->|":8080 loopback only (in-box / dev)"| API
     API --> LIM --> GATE
     GATE -->|"✗ unknown id → 403 · bad repo → 422"| REJECT["error, nothing runs"]
     GATE -->|"✓"| POOL --> PRE --> ING --> SAST --> TMAP --> ANALYZE --> VERIFY --> STORE
@@ -90,12 +92,13 @@ rung 3, one whose fix also applies+passes tests is rung 4 (`verified=true`); one
 prove keeps its analyst rung (≤ 2) with `verified=false` and a record of which check
 stopped it. It is never silently dropped or falsely marked verified.
 
-**State.** Scans and findings are the only persisted artifacts. By default they live in the
-in-process `InMemoryScanStore` (bounded by cap + TTL, issue #115) and vanish on restart;
-`SCAN_STORE=sqlite` swaps in the durable single-file `SqliteScanStore`. Cloned code is
-written to a per-scan workspace and deleted when the scan ends. Secrets live only in `.env`
-(`SecretStr`, never logged or returned by `/info`). TLS certificates live in the
-`caddy_data` volume.
+**State.** Scans and findings are the only persisted artifacts. **The Compose stack defaults
+to `SCAN_STORE=sqlite`**, a durable single-file `SqliteScanStore` at `<DATA_DIR>/scans.sqlite3`
+on the named `ono_data` volume, so scans survive `docker compose down && up`; the code default
+(`SCAN_STORE=memory`, the bounded in-process `InMemoryScanStore`, issue #115) is still available
+for ephemeral runs and is what the tests use. Cloned code is written to a per-scan workspace and
+deleted when the scan ends. Secrets live only in `.env` (`SecretStr`, never logged or returned
+by `/info`). TLS certificates live in the `caddy_data` volume; the scan store in `ono_data`.
 
 ---
 
@@ -110,11 +113,21 @@ flowchart TB
     OSV["osv.dev (HTTPS)"]
     OLLAMA["Ollama :11434<br/>host service · qwen2.5-coder:14b<br/>reached via host.docker.internal<br/>NOT in the security group"]
 
-    subgraph HOST["🖥️ One Jetstream2 instance — security group allows :8080 (and 80/443 with TLS)"]
+    subgraph CICD["CI / Release (GitHub Actions)"]
+        GHA["ono-release job<br/>build → push by sha+tag → pull by digest → smoke /health"]
+        GHCR[("GitHub Container Registry<br/>ghcr.io/&lt;owner&gt;/ono<br/>image pinned by @sha256 digest")]
+        GHA -->|docker push| GHCR
+    end
+
+    OFFBOX[("Off-box backup store<br/>scp'd scans-&lt;ts&gt;.sqlite3 + env.bak")]
+
+    subgraph HOST["🖥️ One Jetstream2 instance — security group allows 80/443 (Caddy is the only public surface)"]
+
+        DEPLOY["scripts/deploy.sh<br/>pull by digest → tag ono:prototype → compose up --no-build → /health → deploy.log"]
 
         subgraph DEFNET["Compose network: default"]
-            CADDY["ono-caddy (opt-in, --profile tls)<br/>publishes :80 / :443 · TLS + HSTS<br/>cap_drop ALL except NET_BIND_SERVICE"]
-            APP["ono-app<br/>FastAPI + UI · publishes :8080<br/>(ONO_APP_BIND=127.0.0.1 behind Caddy)<br/>read_only rootfs · cap_drop ALL · non-root"]
+            CADDY["ono-caddy (DEFAULT front door)<br/>publishes :80 / :443 · TLS + HSTS<br/>cap_drop ALL except NET_BIND_SERVICE"]
+            APP["ono-app<br/>FastAPI + UI · :8080 bound to 127.0.0.1 (loopback)<br/>reached publicly only via Caddy<br/>read_only rootfs · cap_drop ALL · non-root"]
             PROM["ono-prometheus (opt-in --profile observability)<br/>scrapes app /metrics every 15s<br/>:9090 bound to 127.0.0.1"]
             GRAF["ono-grafana (opt-in)<br/>:3000 bound to 127.0.0.1"]
         end
@@ -134,11 +147,12 @@ flowchart TB
             BLD["dep-builder (ephemeral)<br/>jail in every way EXCEPT a bridge network for pip<br/>output validated + shipped read-only into the jail"]
         end
 
-        VOLS[("Volumes<br/>caddy_data (certs/ACME) · caddy_config<br/>prometheus-data · grafana-data<br/>+ optional SQLite store / trajectory dir")]
+        VOLS[("Volumes (persist across down/up + reboot)<br/>ono_data — durable SQLite scan store (/data)<br/>caddy_data (certs/ACME) · caddy_config<br/>prometheus-data · grafana-data")]
     end
 
     USER -->|HTTPS 443| CADDY -->|proxy| APP
-    USER -.->|:8080 if no TLS| APP
+    USER -.->|":8080 loopback only (in-box / dev)"| APP
+    GHCR -->|"pull @sha256"| DEPLOY -->|"tag ono:prototype, up -d"| APP
     APP -->|"bearer, internal net"| EXEC
     APP -. OpenAI-compatible HTTP .-> OLLAMA
     APP -. batched SCA .-> OSV
@@ -149,16 +163,26 @@ flowchart TB
     BLD -. "pip index (bridge net)" .-> OSV
     PROM -.scrape.-> APP
     GRAF -.-> PROM
+    APP --- VOLS
     CADDY --- VOLS
+    VOLS -. "scripts/backup.sh (online .backup) → scp" .-> OFFBOX
 
     classDef danger fill:#ffe9e9,stroke:#c0392b;
     classDef edge fill:#e9f9ee,stroke:#1e7f44;
+    classDef reg fill:#eef2ff,stroke:#4f46e5;
     class EXEC,JAIL,BLD,SOCK danger;
     class CADDY edge;
+    class GHCR,GHA,DEPLOY,OFFBOX reg;
 ```
 
-**Reading it.** `ono-app` is the only service with a published port. `ono-executor` holds
-the one privilege in the stack — the host Docker socket, equivalent to root on the host —
+**Reading it.** `ono-caddy` is the only service with a *public* port (80/443); `ono-app`'s
+`:8080` is published to `127.0.0.1` only (in-box health checks) and is reached from outside
+solely through Caddy. The image CI builds is published to **GHCR** pinned by `@sha256` digest;
+`scripts/deploy.sh` pulls that digest, tags it `ono:prototype` (what Compose runs) and brings
+the stack up with `--no-build`, so a deploy (and a rollback) ships the exact bytes CI tested.
+The durable SQLite scan store lives on the `ono_data` volume and is backed up off-box with the
+SQLite online `.backup` (`scripts/backup.sh`; restore with `scripts/restore.sh`). `ono-executor`
+holds the one privilege in the stack — the host Docker socket, equivalent to root on the host —
 so it sits alone on an `internal: true` network with **no `ports:`**, is reachable only by
 `ono-app`, authenticates every call with a bearer token, and runs nothing untrusted itself.
 The untrusted code runs in the jails it spawns: `network_mode=none`, read-only rootfs, all
@@ -167,11 +191,13 @@ builder** is the one container with a network (so `pip` can fetch the target's d
 packages); its output is size-capped, archive-validated, and shipped *read-only* into the
 network-less jail, so the inmate can import the packages but not modify them.
 
-**Optional profiles.** `--profile tls` adds Caddy (80/443, the app binds to loopback);
-`--profile observability` adds Prometheus + Grafana (both bound to `127.0.0.1` — in-box or
-over an SSH tunnel). The socket-proxy override (`make compose-up-proxied`) inserts
-`ono-docker-socket-proxy` so the Executor loses the raw socket and its root. **None of
-these widen the published surface:** it stays `:8080` (plus 80/443 under TLS).
+**Default and optional profiles.** A plain `docker compose up -d` starts app + executor +
+**Caddy** (TLS on 80/443 is the default). For plain-HTTP local dev, start only the two core
+services (`docker compose up -d app executor`) so Caddy is not created and the app is reached
+on `:8080` directly. `--profile observability` adds Prometheus + Grafana (both bound to
+`127.0.0.1` — in-box or over an SSH tunnel). The socket-proxy override
+(`make compose-up-proxied`) inserts `ono-docker-socket-proxy` so the Executor loses the raw
+socket and its root. **None of these widen the public surface:** it stays 80/443 (Caddy).
 
 ### Where the time limits sit
 

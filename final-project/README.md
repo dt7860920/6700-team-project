@@ -7,8 +7,8 @@ Team: Sazan Khalid · Kenedy Ducheine · Junyi Tang · Jeffrey Pinarchick
 
 | | |
 |---|---|
-| Live app (Jetstream2) | [http://149.165.154.115:8080/ui/](http://149.165.154.115:8080/ui/), running the `service` backend with `qwen2.5-coder:7b` |
-| API docs (OpenAPI) | [http://149.165.154.115:8080/docs](http://149.165.154.115:8080/docs) |
+| Live app (Jetstream2) | [https://149.165.154.115/ui/](https://149.165.154.115/ui/), running the `service` backend with `qwen2.5-coder:7b` (HTTPS via Caddy; the bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
+| API docs (OpenAPI) | [https://149.165.154.115/docs](https://149.165.154.115/docs) |
 | Repository | [`dt7860920/6700-team-project`](https://github.com/dt7860920/6700-team-project), in `final-project/` |
 | Design docs | [Project plan](docs/plan.md) · [Deliverable 2 write-up](docs/deliverable2.md) · [Access control and TLS](docs/auth.md) · [Executor deployment hardening](docs/executor-hardening.md) |
 
@@ -93,35 +93,45 @@ On the instance:
 ```bash
 cd ~/6700-team-project/final-project
 git pull                                # or: git checkout <branch> && git pull
-docker compose up -d --build            # rebuild and restart (also rebuilds the React UI)
-docker compose ps                       # wait for both services to be "healthy"
-curl http://localhost:8080/health
+docker compose up -d --build            # rebuild + restart app, executor AND Caddy (TLS by default)
+docker compose ps                       # wait for all three services to be "healthy"
+curl -sk https://localhost/health       # via Caddy (public path); -k skips the internal-CA warning
+curl -s  http://localhost:8080/health   # the app on loopback (in-box only)
 docker compose logs -f app              # follow app logs; Ctrl-C to stop
 ```
 
-The UI is then at `http://149.165.154.115:8080/ui/`.
+The UI is then at `https://149.165.154.115/ui/`. (Deploying the published image by digest instead
+of building from source, and rollback, are in [docs/runbook.md](docs/runbook.md#2-deploy-a-new-version).)
 
 If `ssh` prints `REMOTE HOST IDENTIFICATION HAS CHANGED`, the instance was rebuilt or the IP now belongs to another VM. Check the instance and its IP in Exosphere first. Then remove the stale key with `ssh-keygen -R <old-ip>` and connect to the current IP.
 
 ## Run with Compose on Jetstream2
 
-On the instance (Docker + Compose plugin installed; security group allows inbound 8080 only):
+On the instance (Docker + Compose plugin installed; security group allows inbound **80/443** —
+Caddy is the only public surface, the app's `:8080` is on loopback):
 
 ```bash
 git clone https://github.com/dt7860920/6700-team-project.git
 cd 6700-team-project/final-project
-cp .env.example.production .env
-echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)" >> .env   # the Executor refuses to start without one
-docker compose up -d --build
-docker compose ps                              # wait for both services to be "healthy"
-curl http://localhost:8080/health
+make init                                      # writes .env (mock profile) + a random EXECUTOR_TOKEN
+docker compose up -d --build                   # app + executor + Caddy (HTTPS on 80/443) by default
+docker compose ps                              # wait for all three services to be "healthy"
+curl -sk https://localhost/health              # via Caddy; -k skips the bare-IP internal-CA warning
 ```
 
-For the real model (`MODEL_BACKEND=service`), start from `.env.example.service` instead. It points the app at Ollama through `http://host.docker.internal:11434/v1` (`compose.yml` maps that name to the host): inside the container `localhost` is the container itself, which is why scans failed with "connection refused". Ollama must listen beyond loopback for this, e.g. `sudo systemctl edit ollama` → `Environment="OLLAMA_HOST=0.0.0.0"`, then `sudo systemctl restart ollama`; keep port 11434 closed in the security group. Each scan now checks the model endpoint first (`GET /models`, and that `MODEL_NAME` is served) and fails in seconds, before cloning, if it is down.
+`make init` is the one bootstrap step a fresh clone needs (it refuses to overwrite an existing
+`.env`); `make init-service` does the same from the real-model profile. The stack ships
+**`SCAN_STORE=sqlite` by default**, persisting scans to the named `ono_data` volume at `/data`,
+so they survive `docker compose down && up`. For plain HTTP during local dev (no Caddy), start
+only the two core services: `docker compose up -d app executor` (add `ONO_APP_BIND=0.0.0.0` to
+reach it off-box). For a real DNS name + a publicly-trusted certificate, set `ONO_DOMAIN` and
+`ONO_TLS_MODE=<your-acme-email>` in `.env`.
 
-From your laptop: `curl http://<FLOATING-IP>:8080/health`. For a deployment running `MODEL_BACKEND=mock`, you can also run `uv run scripts/golden_path.py --base-url http://<FLOATING-IP>:8080`. Don't use it against the `service` backend by default: it starts a real scan, and a real scan can take minutes and isn't guaranteed to land a verified finding with a patch (pass `--timeout` generously if you do).
+For the real model (`MODEL_BACKEND=service`), bootstrap with `make init-service` instead. It points the app at Ollama through `http://host.docker.internal:11434/v1` (`compose.yml` maps that name to the host): inside the container `localhost` is the container itself, which is why scans failed with "connection refused". Ollama must listen beyond loopback for this, e.g. `sudo systemctl edit ollama` → `Environment="OLLAMA_HOST=0.0.0.0"`, then `sudo systemctl restart ollama`; keep port 11434 closed in the security group. Each scan now checks the model endpoint first (`GET /models`, and that `MODEL_NAME` is served) and fails in seconds, before cloning, if it is down.
 
-`compose.yml` defines **two services** and publishes **one port** (8080): the app, and the sandbox **Executor** (see [The sandbox Executor](#the-sandbox-executor-step-3a)) on an `internal: true` network with no `ports:` block. For HTTPS, the opt-in `tls` profile (`make compose-up-tls`) adds a **Caddy** front door on 80/443 with automatic certificates and HSTS; the app's port is then bound to loopback (`ONO_APP_BIND=127.0.0.1`) so the proxy is the only public listener — see [docs/auth.md](docs/auth.md#tls-with-caddy), including the IP-only (`tls internal`) case for a Jetstream floating IP without DNS. There is deliberately no database in the skeleton — scan state is in-memory. When the findings DB, threat-intel cache, and vLLM join the stack they are added the same way, as internal services *without* `ports:`, so the published surface stays exactly `:8080`.
+From your laptop: `curl -sk https://<FLOATING-IP>/health` (through Caddy). For a deployment running `MODEL_BACKEND=mock`, you can also run `uv run scripts/golden_path.py --base-url https://<FLOATING-IP>` (add `--insecure`/`-k` equivalent handling for the internal CA, or run it in-box against `http://localhost:8080`). Don't use it against the `service` backend by default: it starts a real scan, and a real scan can take minutes and isn't guaranteed to land a verified finding with a patch (pass `--timeout` generously if you do).
+
+`compose.yml` defines **three default services**: the app; the sandbox **Executor** (see [The sandbox Executor](#the-sandbox-executor-step-3a)) on an `internal: true` network with no `ports:` block; and **Caddy**, the HTTPS front door. **TLS is the default now** — Caddy publishes 80/443 (HSTS, security headers, automatic certificates) and reverse-proxies to the app, whose `:8080` is bound to `127.0.0.1` so Caddy is the only externally reachable listener. On a bare Jetstream floating IP with no DNS, Caddy signs with its own internal CA (`ONO_TLS_MODE=internal`, the default); set `ONO_DOMAIN` + `ONO_TLS_MODE=<email>` for a public certificate — see [docs/auth.md](docs/auth.md#tls-with-caddy). The scan store is durable by default (`SCAN_STORE=sqlite` on the `ono_data` volume at `/data`); the Executor, threat-intel cache and vLLM stay internal *without* `ports:`, so the public surface stays exactly 80/443.
 
 ---
 
@@ -241,7 +251,7 @@ All configuration is read by `ono.config.Settings` (pydantic-settings) from envi
 | `COOKIE_SECURE` | `true` | Session/state cookies carry `Secure` (HTTPS only). `false` only for plain-http local dev |
 | `RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_S` | `30` / `60` | Requests per client IP per window on the gated routes (token bucket, in-process). `0` disables |
 | `TRUSTED_PROXY` | `false` | `true` only behind the Caddy profile (app port on loopback): the limiter then keys on the right-most `X-Forwarded-For` entry |
-| `ONO_DOMAIN` / `ONO_APP_BIND` | — / `0.0.0.0` | Compose-only (not read by the app): the Caddy site address for `--profile tls`, and the interface the app's `8080` binds to on the host (`127.0.0.1` behind Caddy) |
+| `ONO_DOMAIN` / `ONO_TLS_MODE` / `ONO_APP_BIND` | `:443` / `internal` / `127.0.0.1` | Compose/Caddy-only (not read by the app). `ONO_DOMAIN`: Caddy site address — default `:443` (any host, fits a bare IP); set a DNS name for a public cert. `ONO_TLS_MODE`: `internal` = Caddy self-signed CA; `<your-acme-email>` = automatic public cert. `ONO_APP_BIND`: host interface the app's `8080` binds to — loopback by default; `0.0.0.0` for plain-HTTP dev |
 | `MAX_VERIFIER_RETRIES` | `3` | 1–5. Reserved cap for the verifier self-correction loop, which is not built yet (3b-2) |
 | `MAX_ACTIVE_SCANS` | `2` | 1–16. Scans that run at the same time (background worker threads). Each holds a model session and, on `service`, one sandbox |
 | `MAX_QUEUED_SCANS` | `8` | 0–100. Scans allowed to wait for a worker; beyond this `POST /scans` answers 429 (busy) |
@@ -451,9 +461,9 @@ The stress tests live in `tests/test_executor_docker.py` and run automatically w
 ## Course concepts demonstrated
 
 - **Configuration through settings** — one `Settings` class (pydantic-settings) drives the app, the container, Compose, and CI; environment and backend values are validated; secrets are `SecretStr`. Three `.env.example.*` profiles.
-- **Containerized deployment** — multi-step `Dockerfile` (lockfile-first cached dependency layer, non-root user, `HEALTHCHECK`), `.dockerignore`, and a `compose.yml` where `docker compose up -d` is the whole start procedure once `.env` sets `EXECUTOR_TOKEN`.
+- **Containerized deployment** — multi-step `Dockerfile` (lockfile-first cached dependency layer, non-root user, `HEALTHCHECK`, base + sandbox images pinned by `@sha256` digest), `.dockerignore`, and a `compose.yml` where `make init` + `docker compose up -d` is the whole start procedure (TLS, a durable SQLite volume, and `app → executor` health ordering all on by default).
 - **Documented API** — FastAPI with typed pydantic request/response models, generated OpenAPI at `/docs` and `/redoc`, explicit error schemas (403 / 404 / 422 / 429).
-- **Publish only the app port** — of the two Compose services, only the app publishes a port (`8080`). The Executor has no `ports:` block, and future DB / vLLM services stay internal the same way.
+- **Minimal public surface + TLS by default** — of the default Compose services, only **Caddy** publishes public ports (80/443, HTTPS); the app's `8080` is bound to `127.0.0.1` and the Executor has no `ports:` block. Future DB / vLLM services stay internal the same way.
 - **Testing and CI** — pytest (including the blocking allowlist security test), ruff, strict mypy, a golden-path smoke script, and and a GitHub Actions workflow (at the repository root, actions pinned to commit SHAs) that runs all of them on every push and pull request, then builds the image, probes `/health`, and runs one scan in the container.
 
 ## Guardrails

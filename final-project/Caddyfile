@@ -1,31 +1,37 @@
 # Operation: Negative One - Caddy reverse proxy (TLS termination in front of the app).
 #
-# Used by the opt-in `tls` Compose profile:   docker compose --profile tls up -d --build
-# Caddy publishes 80/443 and proxies to the `app` service over the Compose network; the app
-# itself should then be bound to loopback only (ONO_APP_BIND=127.0.0.1 in .env), so the
-# proxy is the only public listener.
+# TLS is the DEFAULT front door: a plain `docker compose up -d` starts this. Caddy publishes
+# 80/443 and proxies to the `app` service over the Compose network; the app itself is bound to
+# loopback (ONO_APP_BIND=127.0.0.1, the compose default), so Caddy is the only public listener.
 #
-# The site address is ONO_DOMAIN from .env:
+# Two env vars (set in .env, both have sane defaults - see compose.yml):
 #
-#   ONO_DOMAIN=ono.example.org     a DNS name that resolves to this host: Caddy obtains and
-#                                  renews a publicly trusted certificate automatically
-#                                  (Let's Encrypt / ZeroSSL, HTTP-01 on :80 or TLS-ALPN on :443)
-#                                  and redirects http:// to https://.
+#   ONO_DOMAIN     empty (default)  ->  site address ":443": serve HTTPS for ANY host. This is
+#                                       the right default for a bare Jetstream floating IP with
+#                                       no DNS name.
+#                  ono.example.org  ->  a DNS name that resolves to this host.
 #
-#   ONO_DOMAIN=149.165.154.219     a bare IP (Jetstream2 floating IP, no DNS): no public CA
-#                                  issues for an IP address, so uncomment `tls internal`
-#                                  below. Caddy's own CA then signs a certificate for the IP.
-#                                  Browsers warn once (self-signed); `curl -k`, or trust the
-#                                  root from the caddy_data volume at
-#                                  /data/caddy/pki/authorities/local/root.crt.
+#   ONO_TLS_MODE   internal (default) -> Caddy's own internal CA signs the certificate. Works
+#                                        for a bare IP (no public CA issues for an IP). Browsers
+#                                        warn once (self-signed); use `curl -k`, or trust the
+#                                        root from the caddy_data volume at
+#                                        /data/caddy/pki/authorities/local/root.crt.
+#                  you@example.org    -> your ACME email: Caddy obtains and renews a publicly
+#                                        trusted certificate automatically (Let's Encrypt /
+#                                        ZeroSSL) for ONO_DOMAIN. Requires a real DNS name.
 #
 # Caddy sets X-Forwarded-For / X-Forwarded-Proto on every proxied request. Set
 # TRUSTED_PROXY=true on the app so the per-IP rate limiter keys on the real client address
 # (it takes the right-most entry - the one Caddy appended - never a client-supplied one).
 
-{$ONO_DOMAIN} {
-	# ---- IP-only deployments (no DNS name): self-signed by Caddy's internal CA --------
-	# tls internal
+# Redirect plain HTTP to HTTPS. Caddy still answers ACME HTTP-01 challenges itself before this
+# redirect runs, so automatic certificates for a real ONO_DOMAIN keep working.
+http:// {
+	redir https://{host}{uri} permanent
+}
+
+{$ONO_DOMAIN::443} {
+	tls {$ONO_TLS_MODE:internal}
 
 	encode zstd gzip
 
@@ -38,7 +44,7 @@
 		-Server
 	}
 
-	# The app container on the Compose network. Never published directly when this
-	# profile is on (see ONO_APP_BIND in compose.yml).
+	# The app container on the Compose network. Never published to the public interface
+	# (ONO_APP_BIND=127.0.0.1 in compose.yml) - Caddy is the only way in.
 	reverse_proxy app:8080
 }

@@ -5,22 +5,32 @@ see when it worked**. A teammate who has never run ONO should be able to follow 
 top to bottom. It assumes the team's Jetstream2 instance (Ubuntu, Docker + the Compose
 plugin) and the repository at `~/6700-team-project/final-project`.
 
-> **Where things run.** The Compose stack is `ono-app` (the API + UI, container A),
-> `ono-executor` (the privileged sandbox Executor, container C), and — only with the
-> socket-proxy override — `ono-docker-socket-proxy`. Caddy (`ono-caddy`) is opt-in
-> (`--profile tls`). **The only published port is the app's `:8080`** (and 80/443 when
-> Caddy is on). The Executor has no `ports:` and lives on an `internal: true` network;
-> the model server (Ollama `:11434`) listens on the host and is reached over
-> `host.docker.internal` but is kept out of the security group; Prometheus/Grafana, when
-> enabled, bind to the host's loopback only. Nothing but `:8080` is exposed.
+> **Where things run.** A plain `docker compose up -d` brings up `ono-app` (the API + UI,
+> container A), `ono-executor` (the privileged sandbox Executor, container C), and
+> `ono-caddy` (TLS front door, container E) — **TLS is the default now, not an opt-in
+> profile.** The socket-proxy override adds `ono-docker-socket-proxy`. **The only
+> externally reachable ports are Caddy's `:80` and `:443`;** the app's `:8080` is published
+> to `127.0.0.1` only (loopback, for in-box health checks) and Caddy reaches it over the
+> Compose network as `app:8080`. The Executor has no `ports:` and lives on an
+> `internal: true` network; the model server (Ollama `:11434`) listens on the host and is
+> reached over `host.docker.internal` but is kept out of the security group;
+> Prometheus/Grafana, when enabled, bind to the host's loopback only. Nothing but 80/443 is
+> exposed. The app persists its SQLite scan store (`SCAN_STORE=sqlite`, the default) to the
+> named `ono_data` volume mounted at `/data`, so scans survive `docker compose down && up`.
 
 | Fact | Value |
 |---|---|
 | Host user | `exouser` |
 | Floating IP | `149.165.154.115` (was `149.165.154.219`; look it up in [Exosphere](https://jetstream2.exosphere.app) if it changed again) |
 | Repo path | `~/6700-team-project/final-project` |
-| Live UI | `http://149.165.154.115:8080/ui/` |
+| Live UI | `https://149.165.154.115/ui/` (Caddy TLS; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
 | Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:14b` (the committed `.env.example.service` ships `:7b` as a lighter default; the instance's `.env` sets `MODEL_NAME=qwen2.5-coder:14b` on its A100 — swapping the model is a one-line `.env` change) |
+
+> **Honesty note.** The HTTPS default and the `ono_data` volume land with this change set.
+> The live instance shows them only after it is redeployed with this revision (do that per
+> section 2); until then it may still answer on plain `http://…:8080`. Nothing in this
+> runbook was run against the live instance from the change author's machine — items that
+> can only be confirmed on the box are marked **TODO (confirm on instance)**.
 
 Connect from your laptop:
 
@@ -59,15 +69,25 @@ cd frontend && npm ci && npm run build && cd ..
 `✓ built in …` and writes to `src/ono/webui/static/` (what `api.py` serves at `/ui`).
 Skipping the UI build is the #1 cause of a `404` at `/ui` (issue #128).
 
-**(b) Configure the environment.** Pick the profile for how you will run:
+**(b) Configure the environment.** One make target writes `.env` and a fresh, random
+`EXECUTOR_TOKEN` (the Executor refuses to start without one). Pick the profile:
 
 ```bash
-cp .env.example.production .env           # mock backend, plain HTTP — the simplest start
+make init             # .env.example.production (mock backend) + a random EXECUTOR_TOKEN
 # OR, for the real model on the instance:
-cp .env.example.service .env              # MODEL_BACKEND=service, points at host Ollama
-
-echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)" >> .env   # REQUIRED: the Executor refuses to start without one
+make init-service     # .env.example.service (MODEL_BACKEND=service) + a random EXECUTOR_TOKEN
 ```
+
+`make init` refuses to clobber an existing `.env`. To do it by hand instead:
+
+```bash
+cp .env.example.production .env                          # or .env.example.service
+echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)" >> .env    # REQUIRED
+```
+
+Both profiles ship `SCAN_STORE=sqlite` + `DATA_DIR=/data` (durable store on the `ono_data`
+volume) and `MODEL_BACKEND` as above. TLS is on by default (section (c)); for a real DNS
+name set `ONO_DOMAIN` and `ONO_TLS_MODE=<your-acme-email>` in `.env` for a public cert.
 
 For the `service` backend, make sure the host Ollama listens beyond loopback so the
 container can reach it (the container's own `localhost` is itself):
@@ -81,28 +101,41 @@ ollama list                               # qwen2.5-coder:7b must be present
 Keep port `11434` **closed** in the Jetstream security group — `host.docker.internal`
 reaches it inside the box, nothing outside needs to.
 
-**(c) Start the stack.**
+**(c) Start the stack (TLS by default).**
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-*You should see:* both `ono-app` and `ono-executor` listed and, after `start_period`,
-`State: running (healthy)`. If `ono-executor` is `unhealthy`, its `/health` reports
-`docker:false` — the socket mount or the daemon is the problem (see troubleshooting).
+*You should see:* `ono-app`, `ono-executor` and `ono-caddy` listed and, after
+`start_period`, `State: running (healthy)`. Caddy publishes 80/443; the app's `:8080` is on
+`127.0.0.1` only. If `ono-executor` is `unhealthy`, its `/health` reports `docker:false` —
+the socket mount or the daemon is the problem (see troubleshooting). `ono-app` waits for the
+Executor to be healthy before it starts (`depends_on: condition: service_healthy`).
+
+For plain HTTP during local dev (no Caddy), start only the two core services:
+
+```bash
+docker compose up -d --build app executor        # app on 127.0.0.1:8080, no TLS
+ONO_APP_BIND=0.0.0.0 docker compose up -d app executor   # ... reachable off-box
+```
 
 **(d) Confirm it is alive.**
 
 ```bash
+# Via Caddy (the public path). Bare IP uses Caddy's internal CA, so -k skips the warning:
+curl -sk https://localhost/health                          # {"status":"ok"}
+# The app directly on loopback (in-box only; it is not on the public interface):
 curl -s http://localhost:8080/health                       # {"status":"ok"}
 curl -s http://localhost:8080/info | python3 -m json.tool  # model_backend etc., no secrets
 # the Executor has no published port and the image has no curl, so check it from inside:
 docker compose exec executor python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8081/health').read().decode())"  # {"status":"ok","docker":true,...}
 ```
 
-*You should see:* `{"status":"ok"}`; `/info` shows the expected `model_backend`; the
-Executor reports `docker:true`. The UI is then at `http://<FLOATING-IP>:8080/ui/`.
+*You should see:* `{"status":"ok"}` from both the Caddy and the loopback probe; `/info`
+shows the expected `model_backend`; the Executor reports `docker:true`. The UI is then at
+`https://<FLOATING-IP>/ui/`.
 
 **(e) One end-to-end smoke scan.**
 
@@ -125,28 +158,57 @@ read the message, it is written to be actionable (e.g. `executor unreachable at 
 
 ## 2. Deploy a new version
 
-Run on the instance, from `~/6700-team-project/final-project`.
+There are two supported paths. **Prefer the registry path** (deploy the exact bytes CI built
+and smoke-tested), and fall back to build-from-source when you need to.
+
+### 2a. Registry path (recommended): release → pull by digest → deploy
+
+CI publishes the image to **GitHub Container Registry** on a version tag (`.github/workflows/ci.yml`,
+the `ono-release` job): it builds, pushes `ghcr.io/<owner>/ono:<git-sha>` **and** `:<tag>`, then
+pulls the image *back by digest* and smoke-tests `/health` before the build is trusted.
+
+```bash
+# (on your laptop) cut a release: tag the commit and push the tag; CI does the rest.
+cd ~/6700-team-project && git tag v0.2.0 && git push origin v0.2.0
+```
+
+Then on the instance, from `~/6700-team-project/final-project`, deploy a published image with
+`scripts/deploy.sh`. It pulls the ref, resolves its immutable **digest**, tags it locally as
+`ono:prototype` (what `compose.yml` runs), starts the stack with `--no-build`, health-checks
+`/health`, and appends the digest + git sha to `deploy.log`:
+
+```bash
+# by commit SHA (any pushed build):
+scripts/deploy.sh ghcr.io/<owner>/ono:<git-sha>
+# by digest (reproducible; what deploy.log records and what you roll back to):
+scripts/deploy.sh ghcr.io/<owner>/ono@sha256:<digest>
+```
+
+> `scripts/deploy.sh` needs the instance logged in to GHCR for a private package
+> (`echo <PAT> | docker login ghcr.io -u <user> --password-stdin`); public packages pull
+> without login. Caddy and the Executor use the same `ono:prototype` tag, so one deploy moves
+> the whole stack. The default health probe is `http://localhost:8080/health` (the app's
+> loopback publish); set `ONO_HEALTH_URL` to override.
+
+*You should see:* `deploy: OK - healthy; recorded in deploy.log`, then `docker compose ps`
+shows all three services healthy and `/info` reports the commit you deployed.
+
+### 2b. Build-from-source path (no registry access / local hotfix)
 
 ```bash
 git fetch origin
 git checkout main && git pull            # or: git checkout <branch> && git pull
 docker compose up -d --build             # rebuilds the image (incl. the React UI) and restarts
-docker compose ps                        # wait for both services "healthy"
+docker compose ps                        # wait for app + executor + caddy "healthy"
 curl -s http://localhost:8080/health     # {"status":"ok"}
 curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git_commit"))'
 ```
 
-*You should see:* both services `healthy`, `/health` ok, and `/info`'s build badge (or the
-UI's bottom-left badge) showing the commit you just deployed. `docker compose up -d`
-recreates only the containers whose image or config changed, so an unchanged Executor is
-left running.
-
-If you run the TLS front door, use the profile so Caddy comes up too:
-
-```bash
-make compose-up-tls                      # == docker compose --profile tls up -d --build
-curl -s https://$ONO_DOMAIN/health       # {"status":"ok"}
-```
+*You should see:* all three services `healthy`, `/health` ok, and `/info`'s build badge (or
+the UI's bottom-left badge) showing the commit you just deployed. `docker compose up -d`
+recreates only the containers whose image or config changed, so an unchanged Executor is left
+running. TLS is on by default — Caddy comes up with the stack, no profile needed; confirm the
+public path with `curl -sk https://$ONO_DOMAIN/health` (or `https://<IP>/health` for a bare IP).
 
 For the socket-proxy hardened variant: `make compose-up-proxied` (brings up
 `ono-docker-socket-proxy`, drops the Executor's root and raw socket — see
@@ -156,100 +218,121 @@ For the socket-proxy hardened variant: `make compose-up-proxied` (brings up
 
 ## 3. Roll back to the previous version
 
-The app is stateless in the default (in-memory) configuration, so a rollback is a
-checkout of the last-good commit and a rebuild. Note the current commit first so you can
-roll *forward* again.
+Rolling back is the **same `scripts/deploy.sh` command with the previous digest** — the one
+`deploy.log` recorded the last time a good build was deployed (section 2a). This repoints the
+`ono:prototype` tag at the old image and restarts, no rebuild:
 
 ```bash
-git rev-parse --short HEAD               # write this down — the version you're leaving
-git fetch origin
-git checkout <last-good-commit-or-tag>   # e.g. the merge commit before the bad deploy
-docker compose up -d --build
-docker compose ps                        # both healthy
-curl -s http://localhost:8080/health     # {"status":"ok"}
+tail -n 5 deploy.log                      # find the last DEPLOYED line's digest=...
+scripts/deploy.sh ghcr.io/<owner>/ono@sha256:<previous-digest>
+docker compose ps                         # app + executor + caddy healthy
+curl -s http://localhost:8080/health      # {"status":"ok"}
 curl -s http://localhost:8080/info | python3 -c 'import sys,json;print(json.load(sys.stdin).get("git_commit"))'
 ```
 
-*You should see:* `/info` / the UI badge now showing the rolled-back commit, both services
-healthy. An in-flight scan on the old container is lost on recreate (in-memory store);
-that is expected. To return to the newest code: `git checkout main && git pull && docker
-compose up -d --build`.
+If you deployed from source (section 2b) rather than from the registry, roll back by checking
+out the last-good commit and rebuilding instead:
 
-> There is no separate image registry in this project — the image is built from source on
-> the box (`image: ono:prototype`), so "rollback" is always "check out the commit and
-> rebuild", never "repoint a tag". If you need the exact old binary without git history,
-> `docker image ls ono` shows locally cached builds, but a clean source checkout + rebuild
-> is the supported path.
+```bash
+git rev-parse --short HEAD                # write this down — the version you're leaving
+git fetch origin
+git checkout <last-good-commit-or-tag>    # e.g. the merge commit before the bad deploy
+docker compose up -d --build
+```
+
+*You should see:* `/info` / the UI badge now showing the rolled-back commit, all three
+services healthy. **The scan store is durable now** (`SCAN_STORE=sqlite` on the `ono_data`
+volume), so completed scans survive the rollback; only a scan that was *in flight* when the
+container was recreated is lost (its worker thread and tmpfs workspace are gone). To return to
+the newest build: `scripts/deploy.sh ghcr.io/<owner>/ono:<newer-sha>` (or `git checkout main
+&& git pull && docker compose up -d --build`).
 
 ---
 
 ## 4. Back up
 
-In the **default** configuration there is almost nothing to back up on purpose: scans and
-findings live in process memory and cloned code is deleted when each scan ends. What is
-durable and worth saving:
+The scan store is **durable by default** now (`SCAN_STORE=sqlite` on the `ono_data` volume at
+`/data`), so it is the main thing to back up, alongside the secrets and the Caddy certs:
 
 | What | Where | Why it matters |
 |---|---|---|
+| Durable scan store | `ono_data` volume → `/data/scans.sqlite3` (+ `knowledge.sqlite3` if learning is on) | scan history + the learning-loop substrate |
 | `.env` (secrets) | `final-project/.env` | `EXECUTOR_TOKEN`, auth secrets, OAuth client secret — **not** in git |
-| Caddy certificates / ACME account | the `caddy_data` Docker volume | lose it and you re-issue certs and can hit Let's Encrypt rate limits |
-| Durable scan store (only if `SCAN_STORE=sqlite`) | `<data_dir>/scans.sqlite3` — `data_dir` defaults to `.ono-data` (`DATA_DIR` in `.env`). Note: the default Compose app runs `read_only` with only a `/tmp` tmpfs, so to actually persist this you must mount a writable volume for `data_dir` first | scan history + the learning-loop substrate |
+| Caddy certificates / ACME account | the `caddy_data` Docker volume | lose it and (for a public cert) you re-issue and can hit Let's Encrypt rate limits |
 | Agent trajectories (only if `AGENT_TRAJECTORY_DIR` set) | that directory | observability / learning data |
+
+**Back up the SQLite store with the online `.backup` API, never `cp`** — copying a live
+database file can capture a torn write or miss the `-wal`/`-shm` sidecars and produce a corrupt
+copy. `scripts/backup.sh` does the transactionally-consistent snapshot, runs an integrity
+check, and prints the `scp` line to copy it off the box. The store lives in the `ono_data`
+Docker volume, so point `ONO_DB` at that volume's host mount (the script then reads the live
+file directly — the online `.backup` is safe while the app is running):
 
 ```bash
 cd ~/6700-team-project/final-project
-STAMP=$(date +%Y%m%d-%H%M%S)
-mkdir -p ~/ono-backups/$STAMP
-
-# 1. secrets
-cp .env ~/ono-backups/$STAMP/env.bak && chmod 600 ~/ono-backups/$STAMP/env.bak
-
-# 2. the Caddy data volume (certs + ACME account) — only if you run the tls profile
-docker run --rm -v final-project_caddy_data:/data -v ~/ono-backups/$STAMP:/out \
-  alpine tar czf /out/caddy_data.tgz -C /data .
-
-# 3. the durable store + trajectories, if you enabled them
-cp -a <sqlite-db-path> ~/ono-backups/$STAMP/ 2>/dev/null || true
-cp -a <trajectory-dir> ~/ono-backups/$STAMP/ 2>/dev/null || true
-
-ls -lh ~/ono-backups/$STAMP
+db="$(docker volume inspect -f '{{.Mountpoint}}' final-project_ono_data)/scans.sqlite3"
+sudo ONO_DB="$db" scripts/backup.sh ~/ono-backups       # writes scans-<ts>.sqlite3 + integrity check
 ```
 
-*You should see:* `env.bak` (mode `600`), a non-empty `caddy_data.tgz` if TLS is on, and
-any store/trajectory files you configured. Store the backup off the instance (it contains
-secrets). Confirm the volume name first with `docker volume ls | grep caddy` — Compose
-prefixes it with the project directory name.
+Alternatively, run the backup inside the app container (the image now ships the `sqlite3` CLI),
+then copy it out:
+
+```bash
+ts=$(date -u +%Y%m%dT%H%M%SZ)
+docker compose exec app sqlite3 /data/scans.sqlite3 ".backup '/data/scans-$ts.sqlite3'"
+docker compose cp app:/data/scans-$ts.sqlite3 ~/ono-backups/      # copy off the container
+```
+
+And the secrets + Caddy certs:
+
+```bash
+STAMP=$(date +%Y%m%d-%H%M%S); mkdir -p ~/ono-backups/$STAMP
+cp .env ~/ono-backups/$STAMP/env.bak && chmod 600 ~/ono-backups/$STAMP/env.bak
+docker run --rm -v final-project_caddy_data:/data -v ~/ono-backups/$STAMP:/out \
+  alpine tar czf /out/caddy_data.tgz -C /data .
+ls -lh ~/ono-backups ~/ono-backups/$STAMP
+```
+
+*You should see:* `backup: OK (<size>)` from `scripts/backup.sh` plus a `scp` suggestion;
+`env.bak` (mode `600`); a non-empty `caddy_data.tgz`. **Copy the backup OFF the instance** (it
+contains secrets and scan data). Confirm the volume names with `docker volume ls | grep -E
+'ono_data|caddy'` — Compose prefixes them with the project directory name (`final-project_`).
 
 ---
 
 ## 5. Restore
 
-On a clean box (or after a rebuild), restore the durable pieces, then start the stack.
+Stop the app first so nothing writes mid-restore, restore the durable pieces, then start again.
+`scripts/restore.sh` uses SQLite's `.restore` (integrity-checks the backup, moves the current DB
+aside to `<db>.pre-restore-<ts>` so the restore is itself undoable):
 
 ```bash
 cd ~/6700-team-project/final-project
-STAMP=<the-backup-you-want>
+docker compose stop app                                  # stop writers; keep the volume
 
-# 1. secrets
-cp ~/ono-backups/$STAMP/env.bak .env && chmod 600 .env
+# 1. the scan store — restore into the ono_data volume's host mount
+db="$(docker volume inspect -f '{{.Mountpoint}}' final-project_ono_data)/scans.sqlite3"
+sudo ONO_DB="$db" scripts/restore.sh ~/ono-backups/scans-<ts>.sqlite3
 
-# 2. Caddy data (only if you run tls) — recreate the named volume then unpack into it
+# 2. secrets (if restoring onto a clean box)
+cp ~/ono-backups/<STAMP>/env.bak .env && chmod 600 .env
+
+# 3. Caddy data (optional) — recreate the named volume then unpack into it
 docker volume create final-project_caddy_data
-docker run --rm -v final-project_caddy_data:/data -v ~/ono-backups/$STAMP:/in \
+docker run --rm -v final-project_caddy_data:/data -v ~/ono-backups/<STAMP>:/in \
   alpine sh -c "tar xzf /in/caddy_data.tgz -C /data"
 
-# 3. durable store / trajectories back to their configured paths
-cp -a ~/ono-backups/$STAMP/<sqlite-db> <sqlite-db-path> 2>/dev/null || true
-
-docker compose up -d --build
+docker compose up -d
 docker compose ps
 curl -s http://localhost:8080/health     # {"status":"ok"}
 ```
 
-*You should see:* both services `healthy`; with TLS, `curl https://$ONO_DOMAIN/health`
-succeeds with the restored certificate and **no** new ACME issuance in the Caddy logs
-(`docker compose logs caddy | grep -i certificate`). If you did not restore `caddy_data`,
-Caddy re-issues on first start — fine once, but watch the rate limit if you redeploy a lot.
+*You should see:* `restore: OK` from the script, all three services `healthy`, and the
+restored scans visible again via the API/UI. With TLS, `curl -sk https://$ONO_DOMAIN/health`
+(or `https://<IP>/health`) succeeds and, if you restored `caddy_data`, the Caddy logs show
+**no** new certificate issuance (`docker compose logs caddy | grep -i certificate`). If you did
+not restore `caddy_data`, Caddy re-signs on first start (instant for the internal CA; for a
+public cert, fine once but watch the rate limit if you redeploy a lot).
 
 ---
 
@@ -271,8 +354,9 @@ ssh exouser@<new-ip>
 
 Then, on the box, update anything that hard-codes the IP: `ONO_DOMAIN` in `.env` (if you
 use IP-only TLS), the GitHub OAuth App callback URL (`https://<new-ip>/auth/github/callback`,
-character-for-character), and the links teammates use. Re-check the security group still
-allows inbound `8080` (and `80`/`443` under TLS).
+character-for-character), and the links teammates use. Re-check the security group allows
+inbound `80`/`443` (Caddy, the public surface); `8080` no longer needs to be open externally —
+it is bound to `127.0.0.1` and reached only in-box or via Caddy.
 
 ### 6b. The BuildKit cache can be corrupted — the known gotcha
 
@@ -307,6 +391,48 @@ systemctl is-active ollama && ollama list
 the `service` backend) Ollama active with the model present. Run one golden-path scan
 (section 1e) as the final confidence check before telling anyone the site is back.
 
+### 6d. Plain reboot (`sudo reboot`) — what comes back on its own
+
+A clean reboot (not an unshelve) is the simple case: `restart: unless-stopped` on every
+service means Docker starts the stack again when the daemon comes up, and the **named volumes
+persist across the reboot**, so the durable scan store (`ono_data`) and the Caddy certs
+(`caddy_data`) survive. The model server (Ollama) comes back via its own systemd unit.
+
+**Exact command (run on the instance):**
+
+```bash
+sudo reboot
+# wait ~30-60s, reconnect, then verify WITHOUT touching docker compose:
+ssh exouser@<ip>
+cd ~/6700-team-project/final-project
+docker compose ps                         # app + executor + caddy, all "healthy"
+curl -s http://localhost:8080/health      # {"status":"ok"}   (app on loopback)
+curl -sk https://localhost/health         # {"status":"ok"}   (through Caddy)
+docker compose exec executor python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8081/health').read().decode())"
+systemctl is-active docker ollama         # both: active
+# confirm the store persisted (a scan from before the reboot is still there):
+curl -s http://localhost:8080/scans | python3 -c 'import sys,json;d=json.load(sys.stdin);print("scans retained:",len(d))'
+```
+
+**Expected result (template — what *should* happen):**
+
+| Check | Expected |
+|---|---|
+| `docker compose ps` | `ono-app`, `ono-executor`, `ono-caddy` all `running (healthy)` with no manual `up` |
+| `GET /health` (loopback + via Caddy) | `{"status":"ok"}` on both |
+| Executor `/health` | `{"status":"ok","docker":true,...}` |
+| `systemctl is-active docker ollama` | `active` / `active` |
+| Durable store | scans created before the reboot are still listed (SQLite on `ono_data` persisted) |
+| Published ports | still only 80/443 externally (`sudo ss -ltnp | grep -E ':(80|443|8080)'` → 80/443 on `0.0.0.0`, 8080 on `127.0.0.1`) |
+
+**Actual observed result:** **TODO (confirm on instance)** — run the block above on the
+Jetstream2 box after the next `sudo reboot` and paste the real `docker compose ps` output and
+retained-scan count here. This has **not** been run against the live instance from the change
+author's machine, so it is deliberately left unverified rather than fabricated. (Known caveat:
+if the stack was last started with the plain-HTTP dev command `docker compose up -d app
+executor`, Caddy was never created and will not come back on reboot — start the full stack with
+`docker compose up -d` so `ono-caddy` exists and `restart: unless-stopped` applies to it too.)
+
 ---
 
 ## Troubleshooting quick reference
@@ -314,7 +440,9 @@ the `service` backend) Ollama active with the model present. Run one golden-path
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `/ui` returns 404 | the React UI was never built | run section 1a's `npm ci && npm run build`, or rebuild the image (its `frontend` stage does it) |
-| `docker compose up` fails: `EXECUTOR_TOKEN must be set` | no token in `.env` | `echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)" >> .env` |
+| `docker compose up` fails: `EXECUTOR_TOKEN must be set` | no token in `.env` | `make init` (fresh clone) or `echo "EXECUTOR_TOKEN=$(openssl rand -hex 32)" >> .env` |
+| `ono-caddy` won't start / `:443` already in use | another listener on 80/443, or wrong `ONO_DOMAIN` | free the port, or for plain-HTTP dev run `docker compose up -d app executor` (no Caddy) |
+| HTTPS shows a certificate warning | bare-IP deployment uses Caddy's internal CA (self-signed) | expected — accept once, `curl -k`, or set a real `ONO_DOMAIN` + `ONO_TLS_MODE=<email>` for a public cert |
 | `ono-executor` `unhealthy`, `/health` says `docker:false` | daemon/socket not reachable | check `docker ps` works on the host; `docker compose restart executor` |
 | scans fail: `executor unreachable at …` | Executor down or wrong `EXECUTOR_URL` | `docker compose ps`; under Compose `EXECUTOR_URL=http://executor:8081` is already set |
 | `service` scans fail: `connection refused` to the model | Ollama bound to loopback only | set `OLLAMA_HOST=0.0.0.0`, restart Ollama (section 1b) |

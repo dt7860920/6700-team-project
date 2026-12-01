@@ -9,8 +9,8 @@ Team: Sazan Khalid · Kenedy Ducheine · Junyi Tang · Jeffrey Pinarchick
 
 | | |
 |---|---|
-| Live app (Jetstream2) | http://149.165.154.219:8080/ui/ |
-| API docs | http://149.165.154.219:8080/docs |
+| Live app (Jetstream2) | https://149.165.154.115/ui/ (HTTPS via Caddy; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
+| API docs | https://149.165.154.115/docs |
 | Full documentation | [`final-project/README.md`](final-project/README.md) |
 | Design docs | [Project plan](final-project/docs/plan.md) · [Deliverable 2 write-up](final-project/docs/deliverable2.md) |
 

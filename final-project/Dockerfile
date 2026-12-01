@@ -33,10 +33,11 @@ ENV UV_COMPILE_BYTECODE=1 \
 
 WORKDIR /app
 
-# 0. git for the ingest stage (shallow clone of allowlisted targets). Semgrep itself
+# 0. git for the ingest stage (shallow clone of allowlisted targets); sqlite3 CLI for the
+#    online-backup flow (scripts/backup.sh via `docker compose exec app`). Semgrep itself
 #    ships as a Python wheel and arrives with the dependencies below.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && apt-get install -y --no-install-recommends git ca-certificates sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
 # 1. Install dependencies first (cached layer; invalidated only by lockfile changes).
@@ -52,9 +53,12 @@ COPY --from=frontend /app/src/ono/webui/static ./src/ono/webui/static
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev
 
-# 3. Run as a non-root user.
+# 3. Run as a non-root user. Create /data (DATA_DIR) owned by `ono`: when Compose mounts a
+#    fresh named volume there it inherits this ownership, so the read_only-rootfs app can still
+#    write <DATA_DIR>/scans.sqlite3 (SCAN_STORE=sqlite) to a durable volume.
 RUN groupadd --system ono && useradd --system --gid ono --home-dir /app --shell /usr/sbin/nologin ono \
-    && chown -R ono:ono /app
+    && mkdir -p /data \
+    && chown -R ono:ono /app /data
 USER ono
 
 # The root filesystem is read-only under Compose; per-scan clones and Semgrep's own
@@ -64,6 +68,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PORT=8080 \
     GRADIO_ANALYTICS_ENABLED=False \
     WORKSPACE_DIR=/tmp/ono-workspace \
+    # Durable state (the SQLite scan store, the learning-loop knowledge DB) lives here.
+    # Compose mounts the `ono_data` named volume at /data; the dir is created above owned by
+    # `ono` so the non-root, read-only-rootfs app can write to it. SCAN_STORE selects the store.
+    DATA_DIR=/data \
     # HOME on the /tmp tmpfs: the rootfs is read-only, and Semgrep writes
     # $HOME/.semgrep (settings/version cache). Without this it fails with
     # "Read-only file system: '/app/.semgrep'" and silently falls back to regex.
