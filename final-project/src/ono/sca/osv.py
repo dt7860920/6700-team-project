@@ -31,6 +31,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ono.retry import RetryPolicy, parse_retry_after, retry_call
+
 log = logging.getLogger(__name__)
 
 # (ecosystem, name, version) - OSV's exact ecosystem spelling; see ono/sca/manifests.py.
@@ -42,6 +44,35 @@ Transport = Callable[[str, bytes | None, float], bytes]
 
 _CVSS_TYPES = ("CVSS_V4", "CVSS_V3", "CVSS_V2")
 _BATCH_SIZE = 500  # OSV accepts up to 1000 queries per batch; stay well under.
+
+# Retrying ephemeral feed failures with jittered exponential backoff - the same policy the
+# model and Executor clients use (:mod:`ono.retry`). Every call here is a read-only lookup
+# (idempotent), so it is always safe to repeat; only *transient* failures are retried.
+FEED_RETRY = RetryPolicy(max_attempts=3, base_delay_s=0.2, max_delay_s=5.0)
+_RETRY_STATUSES = frozenset({502, 503, 504})
+
+
+def is_ephemeral_feed_error(exc: Exception) -> bool:
+    """True for the transient transport failures a read-only feed call may safely retry.
+
+    The three ephemeral classes the shared retry targets: a 502/503/504 gateway error, a
+    timeout, or a refused connection. ``urllib`` wraps the latter two inside a ``URLError``
+    (``HTTPError`` for a status), so unwrap ``.reason`` and re-check. Everything else - a 404,
+    any other 4xx, a DNS failure, malformed JSON - is permanent and must not be retried.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRY_STATUSES
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return isinstance(reason, Exception) and is_ephemeral_feed_error(reason)
+    return isinstance(exc, (TimeoutError, ConnectionRefusedError))
+
+
+def feed_retry_after(exc: Exception) -> float | None:
+    """A server-requested ``Retry-After`` (seconds) from a 503 ``HTTPError``, if one is set."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return parse_retry_after(exc.headers.get("Retry-After"))
+    return None
 
 
 @dataclass(frozen=True)
@@ -98,10 +129,12 @@ class OsvClient:
         *,
         timeout_s: float = 20.0,
         transport: Transport | None = None,
+        retry_policy: RetryPolicy = FEED_RETRY,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = max(1.0, float(timeout_s))
         self._transport = transport or _urllib_transport
+        self._retry = retry_policy
 
     # -- public API -------------------------------------------------------
 
@@ -186,7 +219,19 @@ class OsvClient:
     def _call(self, path: str, body: bytes | None) -> Any:
         url = f"{self.base_url}{path}"
         try:
-            raw = self._transport(url, body, self.timeout_s)
+            raw = retry_call(
+                lambda: self._transport(url, body, self.timeout_s),
+                retry_on=is_ephemeral_feed_error,
+                policy=self._retry,
+                on_retry=lambda n, exc, delay: log.info(
+                    "OSV transient failure on %s (%s); retry %d in %.2fs",
+                    path,
+                    type(exc).__name__,
+                    n,
+                    delay,
+                ),
+                retry_after=feed_retry_after,
+            )
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise _OsvError(f"request to {path} failed: {exc}") from exc
         except Exception as exc:  # a fake/other transport may raise anything; stay contained
