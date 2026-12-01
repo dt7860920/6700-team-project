@@ -8,8 +8,21 @@ in `pyproject.toml`; tagging a commit `vX.Y.Z` triggers the release job in
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+Deliverable 3: production-readiness. Ships over HTTPS by default, persists scans durably,
+releases and rolls back from a registry image, keeps each caller's scans private to them,
+and stays observable and resilient when a dependency fails.
+
 ### Added
 
+- **Scan ownership.** Every scan records an owner; a caller sees and polls only their own
+  scans. Signed-in callers are scoped by identity; anonymous callers by an opaque, HttpOnly
+  `ono_owner` cookie. Ownership is checked on every read of a scan or finding.
+- **Idempotency** on `POST /scans`: repeating a request with the same idempotency key returns
+  the original scan instead of starting a second one.
+- **`POST /scans` metrics**: request count, failure count, and latency histogram for the main
+  route, exported at `/metrics` for the SLO.
 - **Release pipeline.** On a version tag, CI publishes the container image to the GitHub
   Container Registry (`ghcr.io/<owner>/ono`) tagged by commit SHA and release tag, then pulls
   it back by digest and smoke-tests `/health` before the build is trusted.
@@ -35,6 +48,11 @@ in `pyproject.toml`; tagging a commit `vX.Y.Z` triggers the release job in
 
 ### Security
 
+- **`/sca` hardened**: the dependency-audit route now requires the same auth gate and rate limit
+  as the scan routes, caps the manifest payload size, and returns 4xx (never 500) on a malformed
+  manifest path.
+- **Log redaction**: file paths, user code, and model-reply previews are kept out of logs;
+  logging hygiene is covered by tests.
 - Dockerfile base images are pinned by digest; every GitHub Action is pinned to a commit SHA.
 
 ## [0.2.0] - Deliverable 2 prototype

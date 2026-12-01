@@ -1,6 +1,6 @@
 [project]
 name = "ono"
-version = "0.2.0"
+version = "0.3.0"
 description = "Operation: Negative One - agentic vulnerability analysis of authorized code targets (Deliverable 2 prototype)"
 readme = "README.md"
 requires-python = ">=3.13"
