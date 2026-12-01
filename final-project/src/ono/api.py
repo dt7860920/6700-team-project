@@ -116,7 +116,14 @@ def _validated_manifest_dest(raw_path: str, root: Path) -> Path:
     with ``IsADirectoryError``), absolute paths, and traversal that escapes the temp root.
     """
     root_resolved = root.resolve()
-    dest = (root / raw_path).resolve()
+    try:
+        dest = (root / raw_path).resolve()
+    except ValueError as exc:
+        # e.g. an embedded null byte: reject as a 4xx instead of letting it 500.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"invalid manifest path {raw_path!r}: {exc}",
+        ) from exc
     if (
         not raw_path.strip()
         or Path(raw_path).is_absolute()
@@ -142,8 +149,16 @@ def _run_sca(body: ScaRequest, settings: Settings) -> ScaReport:
         root = Path(tmp)
         for raw_path, content in body.manifests.items():
             dest = _validated_manifest_dest(raw_path, root)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(content, encoding="utf-8")
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+            except OSError as exc:
+                # e.g. one key is "pkg" (a file) and another is "pkg/req.txt": the mkdir
+                # collides with the existing file. Reject as a 4xx, never a 500.
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    f"invalid manifest path {raw_path!r}: {exc.strerror or exc}",
+                ) from exc
         return scan_dependencies(root, settings=settings)
 
 

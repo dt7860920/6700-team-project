@@ -159,12 +159,24 @@ def test_sca_is_rate_limited() -> None:
         assert int(limited.headers["retry-after"]) >= 1
 
 
-@pytest.mark.parametrize("bad_path", [".", "..", "", "/etc/passwd", "../escape.txt", "a/../../x"])
+@pytest.mark.parametrize(
+    "bad_path",
+    [".", "..", "", "/etc/passwd", "../escape.txt", "a/../../x", "a\x00b"],
+)
 def test_sca_invalid_manifest_path_is_4xx_not_500(bad_path: str) -> None:
-    # "." used to hit IsADirectoryError and 500; every invalid path must be a clean 4xx now.
+    # "." used to hit IsADirectoryError and 500; a null byte used to crash resolve() with a
+    # ValueError. Every invalid path must be a clean 4xx now, never a 500.
     with TestClient(create_app(_mock_settings(sca_offline=True), mount_ui=False)) as c:
         r = c.post("/sca", json={"manifests": {bad_path: "flask==0.5\n"}})
         assert 400 <= r.status_code < 500, (bad_path, r.status_code, r.text)
+
+
+def test_sca_manifest_parent_file_collision_is_4xx_not_500() -> None:
+    # One key is a file ("pkg"), another makes that file a parent dir ("pkg/req.txt"): the
+    # mkdir used to raise FileExistsError and 500. Must be a clean 4xx.
+    with TestClient(create_app(_mock_settings(sca_offline=True), mount_ui=False)) as c:
+        r = c.post("/sca", json={"manifests": {"pkg": "x", "pkg/requirements.txt": "flask==0.5\n"}})
+        assert 400 <= r.status_code < 500, (r.status_code, r.text)
 
 
 # ---------------------------------------------------------------------------
