@@ -4,7 +4,7 @@
 finding the vulnerabilities in a repo they are authorized to fix, along with patches for
 them.
 
-**Where should the user go?** Open the app at <http://149.165.154.219:8080/ui/>. The
+**Where should the user go?** Open the app at <https://149.165.155.0/ui/>. The
 [README](https://github.com/dt7860920/6700-team-project/blob/main/README.md) explains
 the project and the API.
 

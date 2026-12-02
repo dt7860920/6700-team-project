@@ -21,9 +21,9 @@ plugin) and the repository at `~/6700-team-project/final-project`.
 | Fact | Value |
 |---|---|
 | Host user | `exouser` |
-| Floating IP | `149.165.154.115` (was `149.165.154.219`; look it up in [Exosphere](https://jetstream2.exosphere.app) if it changed again) |
+| Floating IP | `149.165.155.0` (was `149.165.155.0`; look it up in [Exosphere](https://jetstream2.exosphere.app) if it changed again) |
 | Repo path | `~/6700-team-project/final-project` |
-| Live UI | `https://149.165.154.115/ui/` (Caddy TLS; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
+| Live UI | `https://149.165.155.0/ui/` (Caddy TLS; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
 | Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:14b` (the committed `.env.example.service` ships `:7b` as a lighter default; the instance's `.env` sets `MODEL_NAME=qwen2.5-coder:14b` on its A100 — swapping the model is a one-line `.env` change) |
 
 > **Verified on the live instance (2026-12-01).** The Jetstream2 instance runs this
@@ -34,13 +34,13 @@ plugin) and the repository at `~/6700-team-project/final-project`.
 Connect from your laptop:
 
 ```bash
-ssh exouser@149.165.154.115
+ssh exouser@149.165.155.0
 cd ~/6700-team-project/final-project
 ```
 
 > If `ssh` prints `REMOTE HOST IDENTIFICATION HAS CHANGED`, the IP was reassigned to a
 > different VM (common after an unshelve — see **Reboot / unshelve recovery**). Confirm
-> the instance and its IP in Exosphere, then `ssh-keygen -R 149.165.154.115` and reconnect.
+> the instance and its IP in Exosphere, then `ssh-keygen -R 149.165.155.0` and reconnect.
 
 ---
 

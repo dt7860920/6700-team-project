@@ -179,7 +179,7 @@ it, done: Caddy obtains and renews a public certificate and redirects `http://` 
 `https://`.
 
 **IP only (no DNS name).** No public CA issues certificates for a bare IP address, so
-Let's Encrypt cannot help. Set `ONO_DOMAIN=149.165.154.219` and **uncomment `tls internal`**
+Let's Encrypt cannot help. Set `ONO_DOMAIN=149.165.155.0` and **uncomment `tls internal`**
 in the `Caddyfile`: Caddy's built-in CA signs a certificate for the IP. Browsers show a
 one-time "not private" warning (self-signed), `curl -k` works, or trust the root
 certificate from the volume (`docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .`).
