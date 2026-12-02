@@ -121,10 +121,10 @@ services:
       # Jail + builder images, pinned by digest (docker-py pulls the `repo@sha256` form, so
       # the human-readable tag lives in the trailing comment). See Settings.sandbox_* for the
       # full list; to bump, resolve the new digest with `docker buildx imagetools inspect`.
-      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}                       # python:3.13-slim
-      SANDBOX_IMAGE_NODE: ${SANDBOX_IMAGE_NODE:-nikolaik/python-nodejs@sha256:ef37897d6366a5e510782b6f708106c5e4e447975036d898295542647c155d6b}     # python3.13-nodejs20-slim
-      SANDBOX_BUILDER_IMAGE: ${SANDBOX_BUILDER_IMAGE:-ghcr.io/astral-sh/uv@sha256:47965cdc9d53a515f68f78241161c901e70051ce428f12e791bd7fe19f6a631a} # python3.13-bookworm
-      SANDBOX_BUILDER_IMAGE_NODE: ${SANDBOX_BUILDER_IMAGE_NODE:-nikolaik/python-nodejs@sha256:5cc87d5994bb7a757597c749b056a26bcaf2049a27dec399568656aa2076af9a} # python3.13-nodejs20
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34}                       # python:3.11-slim
+      SANDBOX_IMAGE_NODE: ${SANDBOX_IMAGE_NODE:-nikolaik/python-nodejs@sha256:df03d7d77b520788713dec8c99464d33e431e78256b6950f52ad99561dd09412}     # python3.11-nodejs20-slim
+      SANDBOX_BUILDER_IMAGE: ${SANDBOX_BUILDER_IMAGE:-ghcr.io/astral-sh/uv@sha256:58683a39536f1f4ed2e1dd79cf155edccfb47731aba8964bd0312aac942126cf} # python3.11-bookworm
+      SANDBOX_BUILDER_IMAGE_NODE: ${SANDBOX_BUILDER_IMAGE_NODE:-nikolaik/python-nodejs@sha256:8f958bdc1b4a422bfafd97cab4f69836401f616ae985d4b57a53d254f5bcb038} # python3.11-nodejs20
       SANDBOX_MEM_MB: ${SANDBOX_MEM_MB:-1024}
       SANDBOX_CPUS: ${SANDBOX_CPUS:-1.0}
       SANDBOX_PIDS_LIMIT: ${SANDBOX_PIDS_LIMIT:-256}

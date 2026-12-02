@@ -296,7 +296,7 @@ def test_provision_builds_real_deps_in_a_builder_and_ships_them_read_only(
     sbx = manager.create("scn_provision", FLASK_REPO)
     try:
         jail_cid = sbx.container_id
-        # the jail cannot import flask on its own (stock python:3.13-slim, no egress)
+        # the jail cannot import flask on its own (stock python:3.11-slim, no egress)
         assert sbx.run("python3 -c 'import flask'").exit_code != 0
         t0 = time.perf_counter()
         result = sbx.provision()
@@ -717,7 +717,7 @@ def test_run_tests_detects_and_runs_pytest_shaped_repo(
     try:
         result = sbx.run_tests(timeout_s=20)
         assert result.runner == "pytest" and result.detected is True
-        # python:3.13-slim has no pytest: detected and ran, but a missing runner is
+        # python:3.11-slim has no pytest: detected and ran, but a missing runner is
         # inconclusive (it says nothing about a patch), with a clear summary
         assert result.passed is None and "pytest" in result.summary.lower()
         assert result.run is not None and result.run.exit_code not in (0, None)

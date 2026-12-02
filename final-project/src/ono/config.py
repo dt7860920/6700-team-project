@@ -480,11 +480,11 @@ class Settings(BaseSettings):
         ),
     )
     sandbox_image: str = Field(
-        default="python:3.13-slim",
+        default="python:3.11-slim",
         description="Image the jailed target containers start from (pulled if missing).",
     )
     sandbox_image_node: str = Field(
-        default="nikolaik/python-nodejs:python3.13-nodejs20-slim",
+        default="nikolaik/python-nodejs:python3.11-nodejs20-slim",
         description=(
             "Image selected instead of sandbox_image for a scan with any JS/TS finding. Must "
             "still have Python (the in-jail read/tree/grep guest helper always runs as "
@@ -504,7 +504,7 @@ class Settings(BaseSettings):
         ),
     )
     sandbox_builder_image: str = Field(
-        default="ghcr.io/astral-sh/uv:python3.13-bookworm",
+        default="ghcr.io/astral-sh/uv:python3.11-bookworm",
         description=(
             "Image for the ephemeral dependency BUILDER (Python scans) - deliberately NOT the "
             "jail image. The jail stays slim/hardened; the builder needs a full compiler "
@@ -514,7 +514,7 @@ class Settings(BaseSettings):
         ),
     )
     sandbox_builder_image_node: str = Field(
-        default="nikolaik/python-nodejs:python3.13-nodejs20",
+        default="nikolaik/python-nodejs:python3.11-nodejs20",
         description=(
             "Image for the dependency BUILDER of a JS/TS scan (runtime=node) - the non-slim "
             "combined image, so node-gyp's toolchain (make/g++/python3) is present and native "
