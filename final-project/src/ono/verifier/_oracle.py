@@ -856,6 +856,15 @@ def run_oracle(config: dict[str, Any], root: str) -> dict[str, Any]:
     os.environ[PAYLOAD_ENV] = state.canary
     if root not in sys.path:
         sys.path.insert(0, root)
+    # The flagged file's own directory too, right after the root, as `python that_file.py`
+    # would have it: apps run as scripts import their siblings bare (`import libsession` in
+    # bad/libuser.py), which fails from the root alone.
+    sink_dir = os.path.realpath(
+        os.path.dirname(os.path.join(root, str(config.get("sink_file") or "")))
+    )
+    inside = os.path.commonpath([sink_dir, os.path.realpath(root)]) == os.path.realpath(root)
+    if inside and os.path.isdir(sink_dir) and sink_dir not in sys.path:
+        sys.path.insert(sys.path.index(root) + 1, sink_dir)
     # Provisioned third-party packages (the jail's read-only /deps). The oracle runs under
     # ``python3 -I`` so PYTHONPATH is ignored on purpose; the Executor-controlled directory
     # is appended explicitly - AFTER the workspace and the stdlib, so nothing in it can

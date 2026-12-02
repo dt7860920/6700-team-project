@@ -253,7 +253,13 @@ class GradedVerifier:
         # back with "php is not available in this sandbox image" (rung <= 2, honestly unproven,
         # never falsely failed) - and symmetrically a php+... mix would lack `node`. A
         # single-language PHP scan (the targeted case) gets the php image and the uopz oracle.
-        if any(language_of(f.file) == "javascript" for f in items):
+        # A JS finding picks node only when a package.json above it makes it part of a Node
+        # app: a vendored browser library in a Python app's static/ must not take the jail
+        # away from the app's own Python (it has no server-side runtime to prove on anyway).
+        if any(
+            language_of(f.file) == "javascript" and nearest_node_manifest(str(workspace), f.file)
+            for f in items
+        ):
             runtime = "node"
         elif any(language_of(f.file) == "php" for f in items):
             runtime = "php"

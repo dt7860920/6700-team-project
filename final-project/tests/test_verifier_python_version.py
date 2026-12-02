@@ -141,3 +141,60 @@ def test_verifier_asks_for_the_targets_python(tmp_path: Path) -> None:
         "scn_pyv", ws, [finding]
     )
     assert executor.runtimes == ["python3.11"]
+
+
+def _js_and_py_findings(ws: Path) -> list[Finding]:
+    def make(path: str, cwe: str) -> Finding:
+        return Finding(
+            finding_id=finding_id_for("scn_rt", "t", path, 1, cwe),
+            fingerprint=fingerprint_for("t", path, 1, cwe),
+            scan_id="scn_rt",
+            target_id="t",
+            title="x",
+            cwe=cwe,
+            severity="high",
+            file=path,
+            line_range=(1, 1),
+            trace=[],
+            confidence=0.8,
+            rung=2,
+            verified=False,
+            description="x",
+            patch_diff="",
+        )
+
+    (ws / "sqli" / "static" / "js").mkdir(parents=True)
+    (ws / "sqli" / "static" / "js" / "materialize.js").write_text("eval(location.hash)\n")
+    (ws / "sqli" / "dao.py").write_text("x = 1\n")
+    (ws / ".python-version").write_text("3.11\n")
+    return [make("sqli/dao.py", "CWE-89"), make("sqli/static/js/materialize.js", "CWE-94")]
+
+
+@pytest.mark.parametrize(("package_json", "expected"), [(False, "python3.11"), (True, "node")])
+def test_only_a_node_app_js_finding_picks_the_node_jail(
+    tmp_path: Path, package_json: bool, expected: str
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    findings = _js_and_py_findings(ws)
+    if package_json:  # the JS file now belongs to a Node app
+        (ws / "package.json").write_text("{}\n")
+
+    def script(messages: list[dict[str, object]], tools: object) -> str:
+        if messages[0]["content"] == PROVER.system_prompt:
+            return action("submit_poc", code="print(1)\n", how="noop")
+        return action("submit_patch", diff="", summary="noop")
+
+    settings = Settings(
+        _env_file=None,
+        model_backend="service",
+        model_service_url="http://model.test/v1",
+        executor_token=SecretStr("unit-test-token-0123456789"),
+        workspace_dir=tmp_path,
+        max_verifier_retries=1,
+    )
+    executor = FakeExecExecutor()
+    GradedVerifier(settings, model=ScriptedModel(script=script), executor=executor).verify(
+        "scn_rt", ws, findings
+    )
+    assert executor.runtimes == [expected]

@@ -521,3 +521,30 @@ def test_bound_parameter_through_sqlite3_dbapi2_is_not_proven(tmp_path: Path) ->
         poc="import os\nimport app\napp.find_bound(os.environ['ONO_PAYLOAD'])\n",
     )
     assert proven.verified is False and proven.rung <= 2
+
+
+# ---------------------------------------------------------------------------
+# Script-style apps import their siblings bare (vulpy's bad/libuser.py: `import libsession`)
+# ---------------------------------------------------------------------------
+
+_SIBLING_APP = {
+    "bad/libsession.py": "import sqlite3\nDB = sqlite3.connect(':memory:')\n",
+    "bad/libuser.py": (
+        "import libsession\n"
+        "def login(name):\n"
+        "    return libsession.DB.execute(f\"SELECT '{name}'\").fetchall()\n"
+    ),
+}
+
+
+def test_sink_with_a_bare_sibling_import_is_proven(tmp_path: Path) -> None:
+    proven = _prove(
+        tmp_path,
+        _SIBLING_APP,
+        cwe="CWE-89",
+        sink_file="bad/libuser.py",
+        sink_line=3,
+        source_line=2,
+        poc="import os\nfrom bad import libuser\nlibuser.login(os.environ['ONO_PAYLOAD'])\n",
+    )
+    assert proven.verified is True and proven.rung >= 3
