@@ -108,6 +108,7 @@ def _e(text: object) -> str:
 
 
 def _fmt_duration(seconds: float) -> str:
+    """Render seconds as ``Ns``/``Xm NNs``/``Xh NNm``, clamped to non-negative."""
     seconds = max(0.0, seconds)
     if seconds < 60:
         return f"{seconds:.0f}s" if seconds >= 10 else f"{seconds:.1f}s"
@@ -119,15 +120,18 @@ def _fmt_duration(seconds: float) -> str:
 
 
 def _fmt_ms(ms: float) -> str:
+    """Render milliseconds as ``N ms``, falling back to :func:`_fmt_duration` past 1s."""
     return f"{ms:.0f} ms" if ms < 1000 else _fmt_duration(ms / 1000)
 
 
 def elapsed_seconds(scan: Scan, now: datetime | None = None) -> float:
+    """Seconds since the scan was created, up to ``completed_at`` or ``now``."""
     end = scan.completed_at or (now or utcnow())
     return (end - scan.created_at).total_seconds()
 
 
 def cwe_url(cwe: str) -> str:
+    """Link to the MITRE CWE definition page for a ``CWE-NNN`` id."""
     number = cwe.split("-", 1)[1] if "-" in cwe else cwe
     return f"https://cwe.mitre.org/data/definitions/{number}.html"
 
@@ -148,6 +152,7 @@ def candidate_verdicts(scan: Scan) -> dict[str, int]:
 
 
 def _stage_rows(scan: Scan) -> str:
+    """``<li>`` rows for the pipeline checklist: one per stage, with status and timing."""
     done = {s.stage: s for s in scan.pipeline}
     rows: list[str] = []
     current_marked = False
@@ -178,6 +183,7 @@ def _stage_rows(scan: Scan) -> str:
 
 
 def _activity_log(scan: Scan) -> str:
+    """Collapsible ``<details>`` log of the scan's last 60 events, or ``""`` if none."""
     if not scan.events:
         return ""
     items = "".join(
@@ -208,6 +214,7 @@ def failure_report(scan: Scan) -> str:
 
 
 def _failure_hint(scan: Scan) -> str:
+    """Reviewer-facing advice for a failed scan: retry, or report via ``FEEDBACK_URL``."""
     if scan.model_backend == "mock":
         return "The mock backend should not fail; please report it with the details below."
     return (
@@ -221,6 +228,7 @@ def _failure_hint(scan: Scan) -> str:
 
 
 def _failure_details(scan: Scan) -> str:
+    """Collapsible ``<details>`` with the copyable failure report and a maintainer hint."""
     report = _e(failure_report(scan))
     maintainer = (
         ""
@@ -280,6 +288,7 @@ def render_status(scan: Scan, *, now: datetime | None = None) -> str:
 
 
 def render_error(title: str, detail: str, *, hint: str = "") -> str:
+    """A status-card-styled error block with a title, detail message and optional hint."""
     hint_html = f'<div class="ono-hint">{hint}</div>' if hint else ""
     return (
         f'<div class="ono-status failed"><div class="ono-error"><strong>{_e(title)}</strong> '
@@ -293,6 +302,7 @@ def render_error(title: str, detail: str, *, hint: str = "") -> str:
 
 
 def _diff_html(diff: str) -> str:
+    """Wrap each unified-diff line in a ``<span>`` classed by add/del/hunk/file header."""
     lines: list[str] = []
     for raw in diff.rstrip().splitlines():
         cls = ""
@@ -309,6 +319,7 @@ def _diff_html(diff: str) -> str:
 
 
 def render_finding_card(index: int, f: Finding) -> str:
+    """One finding as an ``<article>`` card: badges, location, trace, patch and rule."""
     verified = (
         '<span class="ono-badge verified" title="The deterministic verifier passed">'
         "✔ verified</span>"
@@ -416,6 +427,7 @@ def render_findings(scan: Scan | None, findings: list[Finding]) -> str:
 
 
 def _raw(scan: Scan | None, findings: list[Finding]) -> dict[str, Any]:
+    """The JSON-serializable ``{"scan": ..., "findings": ...}`` payload for the Raw JSON panel."""
     if scan is None:
         return {}
     return {
@@ -425,6 +437,7 @@ def _raw(scan: Scan | None, findings: list[Finding]) -> dict[str, Any]:
 
 
 def _view(scan: Scan, findings: list[Finding], *, now: datetime | None = None) -> UiView:
+    """Build the full ``UiView`` triple (status, findings, raw) for one scan snapshot."""
     return render_status(scan, now=now), render_findings(scan, findings), _raw(scan, findings)
 
 
@@ -568,14 +581,17 @@ def build_ui(service: ScanService) -> gr.Blocks:
     concurrency = settings.max_active_scans + settings.max_queued_scans
 
     def on_analyze(target_id: str, snippet: str) -> Iterator[UiView]:
+        """``run.click`` handler: submit and stream the scan for the selected target."""
         yield from analyze(
             service, target_id, snippet, poll_interval=poll_interval, timeout=timeout
         )
 
     def on_lookup(scan_id: str) -> Iterator[UiView]:
+        """``lookup.click`` handler: stream the status of a previously submitted scan id."""
         yield from watch(service, scan_id, poll_interval=poll_interval, timeout=timeout)
 
     def toggle_snippet(target_id: str) -> Any:
+        """``target.change`` handler: show the code box only for the ``snippet`` target."""
         return gr.update(visible=target_id == "snippet")
 
     backend_note = (

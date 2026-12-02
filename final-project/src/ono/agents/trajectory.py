@@ -26,6 +26,8 @@ _STORE_PREVIEW = 4000  # per-step content kept in the JSONL record
 
 @dataclass(slots=True)
 class TrajectoryStep:
+    """One model call, tool call, or note within a :class:`Trajectory`."""
+
     index: int
     kind: StepKind
     content: str
@@ -63,6 +65,7 @@ class Trajectory:
         prompt_tokens: int | None = None,
         completion_tokens: int | None = None,
     ) -> TrajectoryStep:
+        """Append and log a step, bumping ``model_calls``/``tool_calls`` as appropriate."""
         step = TrajectoryStep(
             index=len(self.steps) + 1,
             kind=kind,
@@ -94,6 +97,7 @@ class Trajectory:
         return step
 
     def finish(self, outcome: str) -> None:
+        """Mark the run's final outcome, compute its duration, and log a summary line."""
         self.outcome = outcome
         self.duration_ms = (time.monotonic() - self.started) * 1000
         log.info(
@@ -108,6 +112,7 @@ class Trajectory:
         )
 
     def to_dict(self) -> dict[str, Any]:
+        """Serializable form for JSONL persistence (drops the monotonic ``started`` clock)."""
         data = asdict(self)
         data.pop("started", None)
         return data
@@ -117,9 +122,11 @@ class TrajectoryWriter:
     """Appends trajectories as JSON lines; a ``None`` directory disables persistence."""
 
     def __init__(self, directory: Path | None) -> None:
+        """Write completed trajectories as JSONL under ``directory`` (``None`` disables it)."""
         self.directory = directory
 
     def write(self, trajectory: Trajectory) -> None:
+        """Append ``trajectory`` as one JSON line to ``<directory>/<scan_id>.jsonl``."""
         if self.directory is None:
             return
         try:

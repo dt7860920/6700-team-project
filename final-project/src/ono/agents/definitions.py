@@ -44,6 +44,7 @@ class AgentDefinition:
     def with_budget(
         self, *, max_steps: int | None = None, temperature: float | None = None
     ) -> AgentDefinition:
+        """A copy of this definition with ``max_steps``/``temperature`` overridden, if given."""
         return dataclasses.replace(
             self,
             max_steps=self.max_steps if max_steps is None else max_steps,
@@ -52,6 +53,7 @@ class AgentDefinition:
 
     @property
     def tool_names(self) -> tuple[str, ...]:
+        """Names of the tools allowed for this role."""
         return tuple(t.name for t in self.tools)
 
 

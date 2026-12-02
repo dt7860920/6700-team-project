@@ -65,15 +65,21 @@ class ExecutorProvider(Protocol):
     value of this Protocol is assignable to the verifier's narrower one.
     """
 
-    def health(self) -> ExecutorHealth: ...
+    def health(self) -> ExecutorHealth:
+        """Check whether the Executor (and its Docker daemon) can serve a scan."""
+        ...
 
     def sandbox(
         self, scan_id: str, workspace_dir: Path, *, runtime: str = "python"
-    ) -> AbstractContextManager[SandboxExecutor]: ...
+    ) -> AbstractContextManager[SandboxExecutor]:
+        """Open a jailed sandbox for ``scan_id`` over ``workspace_dir``, torn down on exit."""
+        ...
 
 
 @dataclass(slots=True)
 class CandidateOutcome:
+    """The verdict and evidence trail (plan, trajectories, finding) for one candidate."""
+
     candidate: Candidate
     state: CandidateState
     reason: str = ""
@@ -83,6 +89,7 @@ class CandidateOutcome:
 
     @property
     def model_calls(self) -> int:
+        """Total model calls spent investigating this candidate, across all trajectories."""
         return sum(t.model_calls for t in self.trajectories)
 
 
@@ -100,6 +107,7 @@ class DetectionReport:
 
     @property
     def summary(self) -> str:
+        """One-line recap: finding/candidate counts, state breakdown, budget, early stop."""
         counts: dict[str, int] = {}
         for o in self.outcomes:
             counts[o.state] = counts.get(o.state, 0) + 1
@@ -124,6 +132,7 @@ class DetectionOrchestrator:
         executor: ExecutorProvider,
         trajectories: TrajectoryWriter | None = None,
     ) -> None:
+        """Build an orchestrator bound to one model/executor, with budgeted agent definitions."""
         self.settings = settings
         self.model = model
         self.executor = executor
@@ -348,6 +357,7 @@ class DetectionOrchestrator:
 
 
 def _no_progress(message: str) -> None:
+    """Default ``progress`` callback: discard every message."""
     return None
 
 

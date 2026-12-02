@@ -61,33 +61,49 @@ MAX_PATTERN_CHARS = 200
 class SandboxReader(Protocol):
     """The read-only subset of :class:`~ono.executor.client.SandboxHandle`."""
 
-    def read_file(self, path: str) -> FileContent: ...
+    def read_file(self, path: str) -> FileContent:
+        """Read a whole file."""
+        ...
 
-    def read_lines(self, path: str, start: int, end: int) -> FileContent: ...
+    def read_lines(self, path: str, start: int, end: int) -> FileContent:
+        """Read a 1-based, inclusive line range of a file."""
+        ...
 
-    def tree(
-        self, path: str = ".", *, max_entries: int = 2000, max_depth: int = 12
-    ) -> TreeListing: ...
+    def tree(self, path: str = ".", *, max_entries: int = 2000, max_depth: int = 12) -> TreeListing:
+        """List files and directories under ``path``."""
+        ...
 
     def grep(
         self, pattern: str, path: str = ".", *, ignore_case: bool = False, max_matches: int = 200
-    ) -> GrepResult: ...
+    ) -> GrepResult:
+        """Regex-search files under ``path``."""
+        ...
 
 
 class SandboxExecutor(SandboxReader, Protocol):
     """The full jail: reads plus the mutating operations only the verifier may call."""
 
-    def apply_patch(self, diff: str) -> PatchResult: ...
+    def apply_patch(self, diff: str) -> PatchResult:
+        """Apply a unified diff to the sandbox workspace, all-or-nothing."""
+        ...
 
-    def run(self, cmd: str, timeout_s: float | None = None) -> RunResult: ...
+    def run(self, cmd: str, timeout_s: float | None = None) -> RunResult:
+        """Run a shell command in the sandbox."""
+        ...
 
-    def run_tests(self, timeout_s: float | None = None) -> TestRunResult: ...
+    def run_tests(self, timeout_s: float | None = None) -> TestRunResult:
+        """Run the target's test suite in the sandbox."""
+        ...
 
     def provision(
         self, timeout_s: float | None = None, *, near: list[str] | None = None
-    ) -> ProvisionResult: ...
+    ) -> ProvisionResult:
+        """Build and ship the workspace's declared dependencies into the jail."""
+        ...
 
-    def reset(self) -> SandboxInfo: ...
+    def reset(self) -> SandboxInfo:
+        """Reset the sandbox workspace to its initial state."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +117,7 @@ class ToolSpec:
 
 
 def _obj(props: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    """Build a JSON-schema object with the given properties and required keys."""
     return {"type": "object", "properties": props, "required": required}
 
 
@@ -263,25 +280,31 @@ class ReadLedger:
     seen: dict[str, set[int]] = field(default_factory=dict)
 
     def add_range(self, path: str, start: int, end: int) -> None:
+        """Record lines ``start..end`` (inclusive) of ``path`` as seen."""
         if end < start:
             return
         self.seen.setdefault(path, set()).update(range(start, end + 1))
 
     def add_line(self, path: str, line: int) -> None:
+        """Record one line of ``path`` as seen."""
         self.seen.setdefault(path, set()).add(line)
 
     def has_file(self, path: str) -> bool:
+        """Whether any line of ``path`` has been seen."""
         return path in self.seen
 
     def has_line(self, path: str, line: int) -> bool:
+        """Whether ``line`` of ``path`` has been seen."""
         return line in self.seen.get(path, ())
 
     def has_range(self, path: str, start: int, end: int) -> bool:
+        """Whether every line in ``start..end`` (inclusive) of ``path`` has been seen."""
         lines = self.seen.get(path)
         return lines is not None and all(n in lines for n in range(start, end + 1))
 
     @property
     def files(self) -> list[str]:
+        """Paths with at least one seen line, sorted."""
         return sorted(self.seen)
 
 
@@ -304,6 +327,7 @@ class ToolBox:
     """Dispatches tool calls to one sandbox; renders, truncates and records results."""
 
     def __init__(self, sandbox: SandboxReader, *, max_output_chars: int) -> None:
+        """Wrap ``sandbox``, truncating any rendered tool output to ``max_output_chars``."""
         self.sandbox = sandbox
         self.max_output_chars = max_output_chars
         self.ledger = ReadLedger()
@@ -311,6 +335,7 @@ class ToolBox:
 
     @staticmethod
     def spec(name: str) -> ToolSpec | None:
+        """Look up a :class:`ToolSpec` by name, across all tool sets."""
         return _BY_NAME.get(name)
 
     def dispatch(self, call: ToolCall) -> ToolResult:
@@ -340,6 +365,7 @@ class ToolBox:
 
     # -- tools ----------------------------------------------------------------------
     def _read_lines(self, args: dict[str, Any]) -> ToolResult:
+        """Handle ``read_lines``: clamp the range to ``MAX_LINES_PER_READ`` and render it."""
         path = _path_arg(args)
         start = max(1, _int_arg(args, "start", default=1))
         end = max(start, _int_arg(args, "end", default=start + MAX_LINES_PER_READ - 1))
@@ -351,6 +377,7 @@ class ToolBox:
         return self._render_file("read_lines", content, note)
 
     def _read_file(self, args: dict[str, Any]) -> ToolResult:
+        """Handle ``read_file``: show up to ``MAX_LINES_PER_READ`` lines from the start."""
         path = _path_arg(args)
         # Whole-file reads are bounded by the same line cap as read_lines so a 5k-line
         # file cannot flood the context; the model is told to continue with read_lines.
@@ -364,6 +391,7 @@ class ToolBox:
         return self._render_file("read_file", content, note)
 
     def _render_file(self, name: str, content: FileContent, note: str) -> ToolResult:
+        """Render ``content`` as numbered lines within the output budget and ledger them."""
         lines = content.content.splitlines()
         if content.end_line == 0 or not lines:
             total = "unknown" if content.total_lines is None else str(content.total_lines)
@@ -393,6 +421,7 @@ class ToolBox:
         return ToolResult(name, text, True, truncated or content.truncated)
 
     def _grep(self, args: dict[str, Any]) -> ToolResult:
+        """Handle ``grep``: validate the pattern, dispatch it, and ledger each match line."""
         pattern = str(args.get("pattern") or "").strip()
         if not pattern:
             raise ValueError("grep needs a non-empty 'pattern'")
@@ -410,6 +439,7 @@ class ToolBox:
         return ToolResult("grep", text, True, truncated or result.truncated)
 
     def _tree(self, args: dict[str, Any]) -> ToolResult:
+        """Handle ``tree``: list entries under ``path``, bounded and rendered as text."""
         path = str(args.get("path") or ".").strip() or "."
         listing = self.sandbox.tree(path, max_entries=MAX_TREE_ENTRIES, max_depth=MAX_TREE_DEPTH)
         rows = [f"{e.path}{'/' if e.kind == 'dir' else ''}" for e in listing.entries]
@@ -421,10 +451,12 @@ class ToolBox:
 
     # -- helpers --------------------------------------------------------------------
     def _error(self, name: str, message: str) -> ToolResult:
+        """Build a failed :class:`ToolResult`, logging the failure."""
         log.info("agents: tool %s failed: %s", name, message)
         return ToolResult(name, f"ERROR: {message}", False)
 
     def _truncate(self, text: str) -> tuple[str, bool]:
+        """Cut ``text`` to ``max_output_chars``, appending a note if it was cut."""
         if len(text) <= self.max_output_chars:
             return text, False
         cut = text[: self.max_output_chars]
@@ -432,6 +464,7 @@ class ToolBox:
 
 
 def _path_arg(args: dict[str, Any]) -> str:
+    """Extract a required, non-empty ``'path'`` argument."""
     path = str(args.get("path") or "").strip()
     if not path:
         raise ValueError("'path' is required")
@@ -439,6 +472,7 @@ def _path_arg(args: dict[str, Any]) -> str:
 
 
 def _int_arg(args: dict[str, Any], key: str, *, default: int) -> int:
+    """Extract an optional integer argument, falling back to ``default`` when absent."""
     value = args.get(key)
     if value is None or value == "":
         return default

@@ -23,6 +23,8 @@ __all__ = ["RoundMetrics", "improvement", "round_metrics"]
 
 @dataclass(slots=True)
 class RoundMetrics:
+    """The learning metrics reduced from one scan round's ``VerifyReport``."""
+
     round_index: int
     findings: int
     reachable: int
@@ -32,6 +34,7 @@ class RoundMetrics:
     memory_entries: int
 
     def as_row(self) -> str:
+        """One-line, human-readable rendering of this round's metrics."""
         return (
             f"round {self.round_index}: findings={self.findings} reachable={self.reachable} "
             f"mean_poc_attempts={self.mean_poc_attempts:.2f} seeded={self.seeded} "
@@ -63,6 +66,8 @@ def round_metrics(report: object, round_index: int, memory_entries: int) -> Roun
 
 @dataclass(slots=True)
 class Improvement:
+    """Comparison of the first and last round's metrics across a learning run."""
+
     first: RoundMetrics
     last: RoundMetrics
 
@@ -73,9 +78,11 @@ class Improvement:
 
     @property
     def improved(self) -> bool:
+        """True when the last round needed fewer prover attempts than the first."""
         return self.attempts_delta < 0
 
     def summary(self) -> str:
+        """One-line, human-readable rendering of the first-to-last-round improvement."""
         arrow = "down" if self.improved else ("flat" if self.attempts_delta == 0 else "up")
         return (
             f"mean prover attempts-to-fire: {self.first.mean_poc_attempts:.2f} -> "
@@ -85,6 +92,7 @@ class Improvement:
 
 
 def improvement(rounds: list[RoundMetrics]) -> Improvement:
+    """Compare the first and last of a sequence of round metrics."""
     if not rounds:
         raise ValueError("no rounds to compare")
     return Improvement(first=rounds[0], last=rounds[-1])

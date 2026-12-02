@@ -70,6 +70,7 @@ def parse_python(path: Path, rel: str) -> Module:
 
 
 def lower_python(source: str, rel: str) -> Module:
+    """Parse ``source`` (reported as ``rel``) and lower it to a :class:`Module`."""
     module = Module(file=rel, language="python")
     lines = source.splitlines()
     top = Function(
@@ -93,7 +94,10 @@ def lower_python(source: str, rel: str) -> Module:
 
 
 class _Lowerer:
+    """Walks a parsed ``ast`` tree, lowering statements/expressions into ``Module``."""
+
     def __init__(self, module: Module, lines: list[str]) -> None:
+        """Bind the output ``module`` and the source ``lines`` used for ``text()``."""
         self.module = module
         self.lines = lines
         self.fn: Function = module.functions[0]
@@ -102,6 +106,7 @@ class _Lowerer:
     def walk_body(
         self, body: list[ast.stmt], fn: Function, *, owner: str, bases: tuple[str, ...]
     ) -> None:
+        """Lower each statement in ``body`` with ``fn`` as the current enclosing function."""
         previous = self.fn
         self.fn = fn
         try:
@@ -111,6 +116,7 @@ class _Lowerer:
             self.fn = previous
 
     def stmt(self, node: ast.stmt, *, owner: str, bases: tuple[str, ...]) -> None:
+        """Dispatch one statement node to its lowering logic by type."""
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             self.function(node, owner=owner, bases=bases)
         elif isinstance(node, ast.ClassDef):
@@ -191,6 +197,7 @@ class _Lowerer:
     def function(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef, *, owner: str, bases: tuple[str, ...]
     ) -> None:
+        """Register ``node`` as a new ``Function`` and lower its body under it."""
         params = _param_names(node.args)
         decorators = tuple(self.expr(d, register=False) for d in node.decorator_list)
         fn = Function(
@@ -213,10 +220,12 @@ class _Lowerer:
         self.walk_body(node.body, fn, owner="", bases=())
 
     def assign(self, line: int, targets: tuple[str, ...], value: Expr) -> None:
+        """Record an ``Assign`` on the current function, if there are any named targets."""
         if targets:
             self.fn.assigns.append(Assign(line=line, targets=targets, value=value))
 
     def target_names(self, node: ast.expr) -> tuple[str, ...]:
+        """Flatten an assignment target (name, tuple/list, starred, attr, subscript) to names."""
         if isinstance(node, ast.Name):
             return (node.id,)
         if isinstance(node, ast.Tuple | ast.List):
@@ -234,6 +243,7 @@ class _Lowerer:
 
     # -- expressions ----------------------------------------------------------------
     def expr(self, node: ast.expr, *, register: bool = True) -> Expr:
+        """Lower one expression node to ``Expr``; registers calls unless ``register`` is False."""
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Name):
             return Expr("name", name=node.id, line=line, text=node.id)
@@ -382,6 +392,7 @@ class _Lowerer:
         return Expr("other", children=children, line=line, text=self.text(node))
 
     def text(self, node: ast.expr | ast.stmt) -> str:
+        """Reconstruct ``node``'s source snippet from ``self.lines``, capped at ``_MAX_TEXT``."""
         start, end = node.lineno, node.end_lineno
         if end is None or start < 1 or end > len(self.lines):
             return ""
@@ -396,6 +407,7 @@ class _Lowerer:
 
 
 def _param_names(args: ast.arguments) -> tuple[str, ...]:
+    """Flatten an ``ast.arguments`` to its parameter names, in positional/kwonly/kwarg order."""
     names = [a.arg for a in (*args.posonlyargs, *args.args)]
     if args.vararg is not None:
         names.append(args.vararg.arg)
@@ -411,6 +423,7 @@ def _param_names(args: ast.arguments) -> tuple[str, ...]:
 
 
 def _mark_entry_points(module: Module) -> None:
+    """Collect handler refs, then set ``fn.entry`` on every recognized entry-point function."""
     _collect_handler_refs(module)
     for fn in module.functions:
         if fn.is_module:
@@ -421,16 +434,19 @@ def _mark_entry_points(module: Module) -> None:
 
 
 def _data_params(fn: Function) -> tuple[str, ...]:
+    """``fn``'s params excluding ``self``/``cls`` and request-object params (candidate taint)."""
     return tuple(
         p for p in fn.params if p not in ("self", "cls") and p not in PY_REQUEST_PARAM_NAMES
     )
 
 
 def _request_params(fn: Function) -> tuple[str, ...]:
+    """``fn``'s params named like a request/event object (e.g. ``request``, ``event``)."""
     return tuple(p for p in fn.params if p in PY_REQUEST_PARAM_NAMES)
 
 
 def _entry(fn: Function, kind: str, detail: str, *, tainted_all: bool = True) -> EntryPoint:
+    """Build an ``EntryPoint`` for ``fn``; taints data params unless ``tainted_all`` is false."""
     return EntryPoint(
         file=fn.file,
         line=fn.start,
@@ -444,6 +460,7 @@ def _entry(fn: Function, kind: str, detail: str, *, tainted_all: bool = True) ->
 
 
 def _decorator_entry(module: Module, fn: Function) -> EntryPoint | None:
+    """Detect a route/view/CLI/event decorator on ``fn`` and build its ``EntryPoint``."""
     for dec in fn.decorators:
         path = module.resolve(chain(dec))
         last = last_segment(path)
@@ -466,6 +483,7 @@ def _decorator_entry(module: Module, fn: Function) -> EntryPoint | None:
 
 
 def _class_view_entry(fn: Function) -> EntryPoint | None:
+    """Detect an HTTP-verb/``dispatch`` method on a class view and build its ``EntryPoint``."""
     if not fn.owner or fn.name not in HTTP_VERBS | {"dispatch"}:
         return None
     looks_like_view = any(b.endswith(PY_VIEW_BASES) for b in fn.owner_bases) or bool(
@@ -477,6 +495,7 @@ def _class_view_entry(fn: Function) -> EntryPoint | None:
 
 
 def _request_param_entry(fn: Function) -> EntryPoint | None:
+    """Fall back to treating a request-shaped parameter name as the entry-point signal."""
     request = _request_params(fn)
     if not request:
         return None
@@ -519,6 +538,7 @@ def _collect_handler_refs(module: Module) -> None:
 
 
 def _first_literal(call: Expr) -> str:
+    """First string-literal positional argument of ``call``, quotes stripped, or ``""``."""
     for arg in call.args:
         if arg.kind == "literal":
             return arg.text.strip().strip("\"'")
@@ -526,6 +546,7 @@ def _first_literal(call: Expr) -> str:
 
 
 def _methods_kwarg(call: Expr) -> str:
+    """Render a route decorator's ``methods=[...]`` kwarg as ``"GET/POST"``, or ``"ANY"``."""
     methods = call.kwarg("methods")
     if methods is None:
         return "ANY"

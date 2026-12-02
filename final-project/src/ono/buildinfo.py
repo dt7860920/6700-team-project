@@ -36,6 +36,8 @@ _GITHUB_REMOTE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class BuildInfo:
+    """Which code is running: branch, commit, origin repo, and (if known) its PR."""
+
     branch: str | None = None
     commit: str | None = None
     repo: str | None = None  # "owner/name" when origin is on github.com
@@ -43,12 +45,14 @@ class BuildInfo:
 
     @property
     def pr_url(self) -> str | None:
+        """The GitHub PR URL, once both ``repo`` and ``pr_number`` are known."""
         if self.repo and self.pr_number:
             return f"https://github.com/{self.repo}/pull/{self.pr_number}"
         return None
 
 
 def _git(*args: str) -> str | None:
+    """Run ``git <args>`` in this package's checkout; the trimmed stdout, or ``None`` on failure."""
     try:
         out = subprocess.run(
             ["git", *args], cwd=_HERE, capture_output=True, text=True, timeout=2, check=False
@@ -98,6 +102,7 @@ class BuildInfoProvider:
     (Swapping one frozen object reference is atomic: no lock needed.)"""
 
     def __init__(self, info: BuildInfo | None = None) -> None:
+        """Seed ``current`` with ``info``, or read it from the environment/git if omitted."""
         self.current = info if info is not None else read_local()
 
     def start(self) -> None:
@@ -106,6 +111,7 @@ class BuildInfoProvider:
             threading.Thread(target=self._fill_pr, name="ono-buildinfo", daemon=True).start()
 
     def _fill_pr(self, attempts: int = 3, timeout_s: float = 8.0) -> None:
+        """Retry :func:`lookup_pr` up to ``attempts`` times, updating ``current`` on success."""
         # Off the request path, so it can wait out a slow first call to GitHub.
         for attempt in range(attempts):
             if (number := lookup_pr(self.current, timeout_s=timeout_s)) is not None:

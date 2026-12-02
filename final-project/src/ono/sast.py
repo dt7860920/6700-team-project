@@ -704,6 +704,7 @@ def semgrep_failure_reason(returncode: int, errors: list[object]) -> str | None:
 
 
 def _is_fatal_error(error: object) -> bool:
+    """True when ``error`` (one Semgrep JSON error entry) signals an engine-fatal failure."""
     if not isinstance(error, dict):
         return False
     if str(error.get("type", "")).strip().lower() in _SEMGREP_FATAL_ERROR_TYPES:
@@ -887,6 +888,7 @@ def _line_at(root: Path, file: str, line: int, cache: dict[str, list[str]] | Non
 
 
 def _workspace_lines(root: Path, file: str) -> list[str]:
+    """Read ``file``'s lines, refusing symlinks and any path escaping ``root``."""
     target = root / file
     try:
         inside = target.resolve(strict=True).is_relative_to(root.resolve(strict=True))
@@ -899,10 +901,12 @@ def _workspace_lines(root: Path, file: str) -> list[str]:
 
 
 def _as_dict(value: object) -> dict[str, object]:
+    """``value`` if it's a dict, else an empty one."""
     return value if isinstance(value, dict) else {}
 
 
 def _relative_path(path: str, root: Path) -> str:
+    """``path`` relative to ``root`` when it is absolute and inside it; otherwise unchanged."""
     p = Path(path)
     if p.is_absolute():
         try:

@@ -57,6 +57,8 @@ _SEVERITY_ALIASES: dict[str, Severity] = {
 
 @dataclass(slots=True)
 class AnalystOutcome:
+    """The result of running the analyst loop on one candidate."""
+
     verdict: Verdict
     reason: str
     finding: Finding | None
@@ -90,6 +92,7 @@ def run_analyst(
     allowed = set(definition.tool_names)
 
     def done(verdict: Verdict, reason: str, finding: Finding | None = None) -> AnalystOutcome:
+        """Finish the trajectory and build the loop's return value."""
         trajectory.finish(verdict)
         return AnalystOutcome(verdict, reason, finding, trajectory, toolbox.ledger)
 
@@ -208,6 +211,7 @@ def run_analyst(
 
 
 def _task_prompt(c: Candidate, plan: InvestigationPlan, window_text: str, max_steps: int) -> str:
+    """Build the initial user message: the SAST flag, the plan, and the code window."""
     return (
         "Flag from static analysis:\n"
         f"  file: {c.file}\n"
@@ -222,6 +226,7 @@ def _task_prompt(c: Candidate, plan: InvestigationPlan, window_text: str, max_st
 
 
 def _describe_reply(reply: ModelReply) -> str:
+    """Render a model reply for the trajectory log: its tool calls and/or text."""
     if reply.tool_calls:
         calls = ", ".join(f"{c.name}({_short_args(c.args)})" for c in reply.tool_calls)
         return f"[native tool_calls] {calls}" + (f" | {reply.text}" if reply.text else "")
@@ -229,6 +234,7 @@ def _describe_reply(reply: ModelReply) -> str:
 
 
 def _short_args(args: dict[str, Any]) -> str:
+    """Render up to 4 tool arguments, each value truncated to 40 chars, for logging."""
     return ", ".join(f"{k}={str(v)[:40]!r}" for k, v in list(args.items())[:4])
 
 
@@ -410,6 +416,7 @@ def reconcile_cwe(cwe: str, title: str) -> str:
 
 
 def _norm_path(path: str) -> str:
+    """Normalize slashes and strip leading ``./``/``/`` so paths compare equal to the ledger's."""
     path = path.strip().replace("\\", "/")
     while path.startswith("./"):
         path = path[2:]
@@ -417,6 +424,7 @@ def _norm_path(path: str) -> str:
 
 
 def _as_int(value: object, *, default: int) -> int:
+    """Coerce ``value`` to ``int``, falling back to ``default`` on failure."""
     try:
         return int(str(value))
     except (TypeError, ValueError):
@@ -424,6 +432,7 @@ def _as_int(value: object, *, default: int) -> int:
 
 
 def _as_float(value: object, *, default: float) -> float:
+    """Coerce ``value`` to ``float``, falling back to ``default`` on failure."""
     try:
         return float(str(value))
     except (TypeError, ValueError):

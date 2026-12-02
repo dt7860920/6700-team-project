@@ -40,6 +40,7 @@ def _canon_cwe(value: Any) -> str:
 
 
 def _finding_is_verified(finding: Mapping[str, Any]) -> bool:
+    """True if ``finding`` is explicitly marked verified, or its rung reaches 3+."""
     if bool(finding.get("verified")):
         return True
     try:

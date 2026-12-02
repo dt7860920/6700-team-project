@@ -44,6 +44,7 @@ above this cap; everything below rung 3 is clamped to it.
 
 
 def utcnow() -> datetime:
+    """The current time, timezone-aware (UTC)."""
     return datetime.now(tz=UTC)
 
 
@@ -111,6 +112,7 @@ class ScanRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_source(self) -> Self:
+        """Require exactly one source, non-empty snippet code, and repo-scan authorization."""
         if (self.target_id is None) == (self.repo_url is None):
             raise ValueError("provide exactly one of target_id or repo_url")
         if self.target_id == "snippet" and not (self.options.snippet or "").strip():
@@ -129,12 +131,16 @@ class ScanRequest(BaseModel):
 
 
 class SourceCheckRequest(BaseModel):
+    """Body of ``POST /sources/check``: the repository URL to validate before scanning."""
+
     model_config = ConfigDict(extra="forbid")
 
     repo_url: str = Field(min_length=1, max_length=2048)
 
 
 class SourceCheckResponse(BaseModel):
+    """Result of checking a public repository: size, languages, and scan readiness."""
+
     repository: str
     canonical_url: str
     default_branch: str
@@ -234,10 +240,12 @@ class Verification(BaseModel):
     model_calls: int = Field(default=0, ge=0)
 
     def check(self, name: CheckName) -> VerificationCheck | None:
+        """The named check's result, or ``None`` if it was never recorded."""
         return next((c for c in self.checks if c.name == name), None)
 
     @property
     def summary(self) -> str:
+        """One-line recap: attempt count plus each check's status."""
         parts = [f"{c.name}={c.status}" for c in self.checks]
         return f"{self.attempts} attempt(s): " + ", ".join(parts)
 
@@ -306,6 +314,7 @@ class Finding(BaseModel):
 
     @property
     def location(self) -> str:
+        """``file:line`` or ``file:start-end`` depending on whether the range is a point."""
         start, end = self.line_range
         return f"{self.file}:{start}" if start == end else f"{self.file}:{start}-{end}"
 
@@ -428,6 +437,7 @@ class ScanListItem(BaseModel):
 
     @classmethod
     def from_scan(cls, scan: Scan) -> ScanListItem:
+        """Project a full ``Scan`` down to the fields a history row needs."""
         return cls(
             scan_id=scan.scan_id,
             target_id=scan.target_id,
@@ -456,6 +466,8 @@ class ScanListResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
+    """Body of ``GET /health``: always ``{"status": "ok"}`` when the process is alive."""
+
     status: Literal["ok"] = "ok"
 
 
@@ -510,6 +522,8 @@ class TargetsResponse(BaseModel):
 
 
 class TargetSummary(BaseModel):
+    """One entry of the ``GET /targets`` allowlist."""
+
     target_id: str
     name: str
     kind: str
@@ -521,4 +535,6 @@ class TargetSummary(BaseModel):
 
 
 class ErrorResponse(BaseModel):
+    """Standard error body for non-2xx responses: a human-readable ``detail`` message."""
+
     detail: str

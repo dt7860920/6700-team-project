@@ -98,6 +98,7 @@ class Metrics:
     def __init__(
         self, *, registry: CollectorRegistry | None = None, process_collectors: bool = True
     ) -> None:
+        """Register every collector on ``registry`` (a fresh one if omitted)."""
         self.registry = registry if registry is not None else CollectorRegistry()
         # No ``*_created`` companion series: they double the sample count and carry
         # nothing a dashboard uses. (A process-wide prometheus-client switch.)
@@ -190,6 +191,7 @@ class Metrics:
 
     # -- helpers -----------------------------------------------------------------------
     def describe_build(self, *, version: str, model_backend: str) -> None:
+        """Publish the running version and model backend as the ``build_info`` gauge's labels."""
         self.build_info.info({"version": version, "model_backend": model_backend})
 
     def set_inflight(self, *, active: int, queued: int) -> None:
@@ -216,6 +218,7 @@ class Metrics:
         self.scan_request_latency.observe(max(0.0, latency_s))
 
     def verifier_results(self, *, passed: int, failed: int, skipped: int) -> None:
+        """Count a batch of verifier outcomes by result (pass/fail/skip)."""
         self.verifier_results_total.labels(result="pass").inc(passed)
         self.verifier_results_total.labels(result="fail").inc(failed)
         self.verifier_results_total.labels(result="skip").inc(skipped)

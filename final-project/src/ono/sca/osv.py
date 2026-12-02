@@ -131,6 +131,7 @@ class OsvClient:
         transport: Transport | None = None,
         retry_policy: RetryPolicy = FEED_RETRY,
     ) -> None:
+        """Build a client against ``base_url``, defaulting to the real ``urllib`` transport."""
         self.base_url = base_url.rstrip("/")
         self.timeout_s = max(1.0, float(timeout_s))
         self._transport = transport or _urllib_transport
@@ -179,6 +180,7 @@ class OsvClient:
         return OsvResult(vulns=mapping)
 
     def _hydrate(self, vuln_id: str, cache: dict[str, Vuln | None]) -> Vuln | None:
+        """Fetch and parse ``vuln_id`` via ``/v1/vulns/{id}``, memoized in ``cache``."""
         if vuln_id not in cache:
             record = self._get(f"/v1/vulns/{vuln_id}")
             cache[vuln_id] = parse_vuln(record) if isinstance(record, dict) else None
@@ -187,6 +189,7 @@ class OsvClient:
     # -- per-package fallback --------------------------------------------
 
     def _query_each(self, triples: list[Triple]) -> OsvResult:
+        """Fallback used when the batch call fails: one ``/v1/query`` per triple."""
         mapping: dict[Triple, list[Vuln]] = {}
         failures = 0
         for triple in triples:
@@ -211,12 +214,15 @@ class OsvClient:
     # -- transport -------------------------------------------------------
 
     def _post(self, path: str, payload: dict[str, Any]) -> Any:
+        """POST a JSON ``payload`` to ``path`` and return the parsed response."""
         return self._call(path, json.dumps(payload).encode("utf-8"))
 
     def _get(self, path: str) -> Any:
+        """GET ``path`` and return the parsed response."""
         return self._call(path, None)
 
     def _call(self, path: str, body: bytes | None) -> Any:
+        """Run the transport with retries, raising :class:`_OsvError` on any failure."""
         url = f"{self.base_url}{path}"
         try:
             raw = retry_call(
@@ -247,6 +253,7 @@ class _OsvError(Exception):
 
 
 def _query_body(triple: Triple) -> dict[str, Any]:
+    """The OSV ``query``/``querybatch`` request body for one ``(ecosystem, name, version)``."""
     ecosystem, name, version = triple
     return {"package": {"ecosystem": ecosystem, "name": name}, "version": version}
 

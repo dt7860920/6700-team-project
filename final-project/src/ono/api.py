@@ -101,6 +101,7 @@ SCAN_LIST_MAX_LIMIT = 200
 
 
 def _service(request: Request) -> ScanService:
+    """FastAPI dependency: the app-scoped ``ScanService`` stashed on ``app.state``."""
     service: ScanService = request.app.state.service
     return service
 
@@ -173,11 +174,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """
 
     def __init__(self, app: ASGIApp, *, csp: str, hsts: bool) -> None:
+        """Store the CSP string and whether HSTS should be emitted."""
         super().__init__(app)
         self._csp = csp
         self._hsts = hsts
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Run the request, then set the security headers on the response (``setdefault``)."""
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -216,6 +219,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        """Bind a request id, run the request, log one access line, and stamp the header."""
         incoming = request.headers.get("x-request-id", "")
         request_id = incoming if _REQUEST_ID_RE.match(incoming) else uuid4().hex
         token = request_id_var.set(request_id)
@@ -258,6 +262,7 @@ class CachedStaticFiles(StaticFiles):
     REVALIDATE = "no-cache"
 
     async def get_response(self, path: str, scope: Scope) -> Response:
+        """Serve the file, then set long-lived caching for assets, ``no-cache`` for HTML."""
         response = await super().get_response(path, scope)
         revalidate = path in ("", ".", "/") or path.endswith(".html")
         response.headers.setdefault(
@@ -299,6 +304,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        """Start the build-info background lookup on startup, close the service on shutdown."""
         if settings.build_info_pr_lookup:
             build.start()
         try:
@@ -356,6 +362,7 @@ def create_app(
     # -- Error mapping ----------------------------------------------------
     @app.exception_handler(UnauthorizedTargetError)
     async def _unauthorized_target(_: Request, exc: UnauthorizedTargetError) -> JSONResponse:
+        """Map an unregistered ``target_id`` to a 403 pointing at ``GET /targets``."""
         log.warning("rejected scan for unauthorized target_id=%r", exc.target_id)
         return JSONResponse(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -366,6 +373,7 @@ def create_app(
 
     @app.exception_handler(ScanBusyError)
     async def _busy(_: Request, exc: ScanBusyError) -> JSONResponse:
+        """Map a full worker pool/queue to 429 with a ``Retry-After`` hint."""
         log.warning("rejected scan: %s", exc)
         return JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -376,6 +384,7 @@ def create_app(
     # -- ops --------------------------------------------------------------
     @app.get("/health", response_model=HealthResponse, tags=["ops"])
     async def health() -> HealthResponse:
+        """Liveness probe: always 200, no backend checks."""
         return HealthResponse()
 
     @app.get(
@@ -392,12 +401,14 @@ def create_app(
         responses={503: {"model": ReadyResponse, "description": "a dependency is not reachable"}},
     )
     async def ready(svc: ServiceDep) -> Response:
+        """Readiness probe: 200 if every backend dependency is reachable, else 503."""
         report = await run_in_threadpool(svc.readiness)
         code = status.HTTP_200_OK if report.ready else status.HTTP_503_SERVICE_UNAVAILABLE
         return JSONResponse(status_code=code, content=report.model_dump())
 
     @app.get("/info", response_model=InfoResponse, tags=["ops"])
     async def info(svc: ServiceDep) -> InfoResponse:
+        """App name, version, environment, and backend/build details - no secrets."""
         s = svc.settings
         b = build.current
         return InfoResponse(
@@ -417,6 +428,7 @@ def create_app(
     # -- targets ----------------------------------------------------------
     @app.get("/targets", response_model=TargetsResponse, tags=["targets"])
     async def list_targets(svc: ServiceDep) -> TargetsResponse:
+        """The configured target allowlist."""
         return TargetsResponse(
             targets=[TargetSummary(**t.model_dump()) for t in svc.registry.all()]
         )
@@ -435,6 +447,7 @@ def create_app(
     async def check_source(
         body: SourceCheckRequest, svc: ServiceDep, who: AuthDep
     ) -> SourceCheckResponse:
+        """Verify a GitHub repository is public and scannable before ``POST /scans``."""
         log.info("source check requested by %s", who.label)
         try:
             checked = await run_in_threadpool(svc.check_repository, body.repo_url)
@@ -470,6 +483,7 @@ def create_app(
     async def sca_scan(
         body: ScaRequest, svc: ServiceDep, who: AuthDep, response: Response
     ) -> ScaReport:
+        """Scan inline dependency manifests against OSV.dev; results are never cached."""
         # Dependency findings are results, not public data: never cache them.
         response.headers["Cache-Control"] = "no-store"
         log.info("sca scan requested by %s", who.label)
@@ -516,6 +530,7 @@ def create_app(
             ),
         ] = None,
     ) -> Scan:
+        """Validate the target, queue the scan on a background worker, and return it at 202."""
         log.info("scan requested by %s", who.label)
         start = time.perf_counter()
         outcome: ScanRequestOutcome = "error"
@@ -558,6 +573,7 @@ def create_app(
         limit: Annotated[int, Query(ge=1, le=SCAN_LIST_MAX_LIMIT)] = SCAN_LIST_DEFAULT_LIMIT,
         offset: Annotated[int, Query(ge=0)] = 0,
     ) -> ScanListResponse:
+        """A paginated, newest-first page of the caller's own scans."""
         scans = svc.list_scans(limit=limit, offset=offset, owner=owner)
         return ScanListResponse(
             scans=[ScanListItem.from_scan(s) for s in scans],
@@ -578,6 +594,7 @@ def create_app(
         summary="Live scan record (poll this)",
     )
     async def get_scan(scan_id: str, svc: ServiceDep, owner: OwnerDep) -> Scan:
+        """The live scan record, or 404 if unknown or not owned by the caller."""
         scan = svc.get_scan(scan_id, owner=owner)
         if scan is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"scan {scan_id!r} not found")
@@ -595,6 +612,7 @@ def create_app(
         summary="Findings for a scan (empty until it is done)",
     )
     async def get_scan_findings(scan_id: str, svc: ServiceDep, owner: OwnerDep) -> list[Finding]:
+        """Findings produced by a scan so far, or 404 if unknown or not owned by the caller."""
         findings = svc.get_findings(scan_id, owner=owner)
         if findings is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"scan {scan_id!r} not found")
@@ -611,6 +629,7 @@ def create_app(
         },
     )
     async def get_finding(finding_id: str, svc: ServiceDep, owner: OwnerDep) -> Finding:
+        """One finding by id, or 404 if unknown or not owned by the caller."""
         finding = svc.get_finding(finding_id, owner=owner)
         if finding is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"finding {finding_id!r} not found")
@@ -625,6 +644,7 @@ def create_app(
 
         @app.get("/metrics", include_in_schema=False)
         async def prometheus_metrics() -> Response:
+            """Prometheus text exposition; unauthenticated, hidden from the OpenAPI schema."""
             return Response(content=exposed.render(), media_type=TEXT_CONTENT_TYPE)
 
     # -- docs in production (rubric API requirement) ----------------------
@@ -636,16 +656,19 @@ def create_app(
 
         @app.get("/openapi.json", include_in_schema=False, dependencies=READ_GUARDS)
         async def openapi_json() -> JSONResponse:
+            """The OpenAPI schema, served behind the auth gate in production."""
             return JSONResponse(app.openapi())
 
         @app.get("/docs", include_in_schema=False, dependencies=READ_GUARDS)
         async def swagger_docs() -> HTMLResponse:
+            """Swagger UI, served behind the auth gate in production."""
             return get_swagger_ui_html(
                 openapi_url="/openapi.json", title=f"{settings.app_name} - API docs"
             )
 
         @app.get("/redoc", include_in_schema=False, dependencies=READ_GUARDS)
         async def redoc_docs() -> HTMLResponse:
+            """ReDoc UI, served behind the auth gate in production."""
             return get_redoc_html(openapi_url="/openapi.json", title=f"{settings.app_name} - API")
 
     # -- UI ---------------------------------------------------------------
@@ -662,6 +685,7 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     async def root() -> RedirectResponse:
+        """Redirect ``/`` to the mounted UI, or to ``/docs`` when no UI is mounted."""
         # Prefer the UI; otherwise the docs (now reachable in every environment).
         return RedirectResponse(url=UI_PATH if ui_mounted else "/docs")
 

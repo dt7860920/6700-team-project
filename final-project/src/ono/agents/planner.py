@@ -47,6 +47,7 @@ class InvestigationPlan:
     trace: list[str] = field(default_factory=list)  # threat-map hops, "file:line symbol - note"
 
     def render(self) -> str:
+        """Render this plan as the text block inserted into the analyst's prompt."""
         lines = [
             f"Hypothesis: {self.hypothesis}",
             f"Suspected source: {self.source}",
@@ -155,6 +156,7 @@ def run_planner(
 
 
 def _threat_map_block(c: Candidate) -> str:
+    """Fenced prompt block summarizing the static threat-map reach/entry/source/hops for ``c``."""
     if not c.reach:
         return ""
     # reach / entry / source / hops are repo-derived symbols -> fence them as data (issue #110).
@@ -169,6 +171,7 @@ def _threat_map_block(c: Candidate) -> str:
 
 
 def plan_from_dict(data: dict[str, Any], c: Candidate) -> InvestigationPlan:
+    """Build a plan from the planner's parsed JSON, filling gaps from :func:`default_plan`."""
     fallback = default_plan(c)
     return InvestigationPlan(
         hypothesis=_text(data.get("hypothesis")) or fallback.hypothesis,
@@ -184,12 +187,14 @@ def plan_from_dict(data: dict[str, Any], c: Candidate) -> InvestigationPlan:
 
 
 def _text(value: object) -> str:
+    """Coerce to a stripped, length-capped string; ``None`` becomes ``""``."""
     if value is None:
         return ""
     return str(value).strip()[:_MAX_STR]
 
 
 def _strings(value: object, limit: int) -> list[str]:
+    """Coerce a JSON value (string, list of strings, or list of dicts) to <= ``limit`` strings."""
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list):

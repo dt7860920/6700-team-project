@@ -42,6 +42,7 @@ def _get_with_retry(client: httpx.Client, url: str) -> httpx.Response:
     """
 
     def attempt() -> httpx.Response:
+        """One GET, raising on a retryable gateway status so :func:`retry_call` sees it."""
         response = client.get(url)
         if response.status_code in _RETRY_STATUSES:
             response.raise_for_status()  # -> HTTPStatusError, retried by _is_transient_github

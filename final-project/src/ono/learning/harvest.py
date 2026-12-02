@@ -53,5 +53,6 @@ def harvest_report(report: object, memory: KnowledgeMemory) -> int:
 
 
 def _plan_hint(finding: Finding) -> str:
+    """One-line description of what was proven for this finding, for ``MemoryEntry.plan_hint``."""
     rung = "fix proven (rung 4)" if finding.rung >= 4 else "reachability proven (rung 3)"
     return f"{finding.cwe} via {finding.location}: {rung}"

@@ -54,6 +54,8 @@ class SandboxInfo(BaseModel):
 
 
 class ReadRequest(BaseModel):
+    """Request body for ``/read``: a file, optionally a line range."""
+
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(min_length=1, max_length=1024, description="Relative to the workspace.")
@@ -62,6 +64,8 @@ class ReadRequest(BaseModel):
 
 
 class FileContent(BaseModel):
+    """Response body for ``/read``: the requested slice of a file."""
+
     path: str
     content: str
     start_line: int = Field(ge=1)
@@ -72,6 +76,8 @@ class FileContent(BaseModel):
 
 
 class TreeRequest(BaseModel):
+    """Request body for ``/tree``: which directory to list, and how much of it."""
+
     model_config = ConfigDict(extra="forbid")
 
     path: str = Field(default=".", max_length=1024)
@@ -80,18 +86,24 @@ class TreeRequest(BaseModel):
 
 
 class TreeEntry(BaseModel):
+    """One file, directory, symlink or other entry in a ``/tree`` listing."""
+
     path: str
     kind: Literal["file", "dir", "symlink", "other"]
     size: int = Field(ge=0)
 
 
 class TreeListing(BaseModel):
+    """Response body for ``/tree``: the workspace entries found."""
+
     entries: list[TreeEntry]
     truncated: bool = False
     total: int = Field(ge=0, description="Entries returned (<= max_entries).")
 
 
 class GrepRequest(BaseModel):
+    """Request body for ``/grep``: a regex, scope and match cap."""
+
     model_config = ConfigDict(extra="forbid")
 
     pattern: str = Field(min_length=1, max_length=512, description="Python ``re`` syntax.")
@@ -101,12 +113,16 @@ class GrepRequest(BaseModel):
 
 
 class GrepMatch(BaseModel):
+    """One matching line from a ``/grep`` search."""
+
     file: str
     line: int = Field(ge=1)
     text: str
 
 
 class GrepResult(BaseModel):
+    """Response body for ``/grep``: the matches found."""
+
     matches: list[GrepMatch]
     truncated: bool = False
     files_scanned: int = Field(ge=0)
@@ -118,18 +134,24 @@ class GrepResult(BaseModel):
 
 
 class PatchRequest(BaseModel):
+    """Request body for ``/apply_patch``: a unified diff to apply to the workspace."""
+
     model_config = ConfigDict(extra="forbid")
 
     diff: str = Field(min_length=1, max_length=2_000_000, description="Unified diff.")
 
 
 class PatchResult(BaseModel):
+    """Response body for ``/apply_patch``: whether it applied, and which files changed."""
+
     applied: bool
     reason: str = Field(default="", description="Why the patch was rejected (empty on success).")
     files: list[str] = Field(default_factory=list, description="Workspace paths that changed.")
 
 
 class RunRequest(BaseModel):
+    """Request body for ``/run``: a shell command and an optional timeout."""
+
     model_config = ConfigDict(extra="forbid")
 
     # Large enough for the verifier to stage its base64-encoded sink oracle (~25 KB) in one
@@ -146,6 +168,8 @@ class RunRequest(BaseModel):
 
 
 class RunResult(BaseModel):
+    """Response body for ``/run``: output, exit status and timing."""
+
     cmd: str
     stdout: str
     stderr: str
@@ -157,12 +181,16 @@ class RunResult(BaseModel):
 
 
 class TestRunRequest(BaseModel):
+    """Request body for ``/run_tests``: an optional timeout override."""
+
     model_config = ConfigDict(extra="forbid")
 
     timeout_s: float | None = Field(default=None, gt=0)
 
 
 class TestRunResult(BaseModel):
+    """Response body for ``/run_tests``: which runner was detected and how it went."""
+
     runner: TestRunner
     command: str = ""
     detected: bool
@@ -180,6 +208,8 @@ left without third-party packages - the no-deps path)."""
 
 
 class ProvisionRequest(BaseModel):
+    """Request body for ``/provision``: build budget and which sinks to provision near."""
+
     model_config = ConfigDict(extra="forbid")
 
     timeout_s: float | None = Field(
@@ -225,6 +255,7 @@ class ProvisionResult(BaseModel):
 
     @property
     def summary(self) -> str:
+        """One-line human-readable summary of the provisioning outcome."""
         if self.status == "provisioned":
             text = f"provisioned {len(self.installed)} package(s) from " + ", ".join(
                 self.installed_from
@@ -236,6 +267,8 @@ class ProvisionResult(BaseModel):
 
 
 class ExecutorHealth(BaseModel):
+    """Response body for ``/health``: liveness and Docker reachability."""
+
     status: Literal["ok", "degraded"] = "ok"
     docker: bool = Field(description="Whether the Docker daemon answered a ping.")
     active_sandboxes: int = Field(ge=0)

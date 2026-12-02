@@ -239,6 +239,7 @@ class InstallSet:
     def __init__(
         self, label: str, *, args: list[str], requirements: list[str], primary: bool
     ) -> None:
+        """Record where ``requirements`` came from and the ``pip install`` args to use."""
         self.label = label
         self.args = args
         self.requirements = requirements  # the individual lines, for the per-line fallback
@@ -246,6 +247,7 @@ class InstallSet:
 
 
 def _read(path: str) -> str:
+    """Read a text file as UTF-8, replacing undecodable bytes."""
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
 
@@ -297,6 +299,7 @@ def poetry_constraint(spec: str) -> str:
         return ""
 
     def parts_of(version: str) -> list[int]:
+        """A dotted version string as its numeric components."""
         return [int(p) for p in version.split(".") if p.isdigit()]
 
     if spec.startswith("^"):
@@ -324,6 +327,7 @@ def poetry_constraint(spec: str) -> str:
 
 
 def _pipfile_spec(name: str, value: Any) -> str | None:
+    """A ``[packages]``/``[dev-packages]`` Pipfile entry as a PEP 508 string (``None`` = skip)."""
     extras = ""
     if isinstance(value, dict):
         if any(k in value for k in ("git", "path", "file", "url")):
@@ -338,6 +342,7 @@ def _pipfile_spec(name: str, value: Any) -> str | None:
 
 
 def _toml(path: str) -> dict[str, Any] | None:
+    """Parse a TOML file; ``None`` if it cannot be read or parsed."""
     try:
         with open(path, "rb") as fh:
             return tomllib.load(fh)
@@ -346,6 +351,7 @@ def _toml(path: str) -> dict[str, Any] | None:
 
 
 def _strings(value: Any) -> list[str]:
+    """``value``'s non-empty string entries, or ``[]`` if it is not a list."""
     if not isinstance(value, list):
         return []
     return [v.strip() for v in value if isinstance(v, str) and v.strip()]
@@ -416,6 +422,11 @@ def plan_pyproject(path: str) -> tuple[list[str] | None, list[InstallSet], list[
 
 
 def plan_setup_cfg(path: str) -> tuple[list[str] | None, list[InstallSet]]:
+    """``(primary requirements or None, secondary sets)`` from a ``setup.cfg``.
+
+    ``None`` as the primary means ``[options] install_requires`` is absent and the project
+    must be built for its metadata.
+    """
     parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read_string(_read(path))
@@ -449,6 +460,10 @@ def _cfg_list(value: str) -> list[str]:
 
 
 def plan_pipfile(path: str) -> tuple[list[str] | None, list[InstallSet]]:
+    """``(primary requirements or None, secondary sets)`` from a ``Pipfile``.
+
+    ``None`` as the primary means it has no ``[packages]`` table (not valid TOML, or empty).
+    """
     data = _toml(path)
     if data is None:
         return None, []
@@ -558,6 +573,7 @@ def run_pip(site: str, cutoff: Callable[[], str | None] = lambda: None) -> PipRu
     use_uv = uv_available() and not os.environ.get("PIP_INDEX_URL")
 
     def runner(args: list[str], timeout_s: float) -> tuple[int, str]:
+        """Run ``pip``/``uv`` install with ``args`` under a hard timeout; combined output."""
         when = cutoff() if use_uv else None
         if use_uv and when:
             cmd = [
@@ -663,6 +679,7 @@ def build_metadata(root: str, timeout_s: float) -> tuple[list[str] | None, str]:
 
 
 def _tail(text: str) -> str:
+    """The last ``_OUTPUT_TAIL`` characters of ``text``, stripped."""
     return text.strip()[-_OUTPUT_TAIL:]
 
 
@@ -675,6 +692,7 @@ def requirement_name(line: str) -> str | None:
 
 
 def is_pinned(line: str) -> bool:
+    """Whether a requirement line pins a version (``==``, ``>=``, etc.), not a bare name."""
     match = _NAME_RE.match(line.split(";", 1)[0])
     return bool(match and match.group(3) and _PIN_RE.match(match.group(3).strip()))
 
@@ -785,6 +803,7 @@ class Build:
     """State of one dependency build: what was installed, what failed, the budget left."""
 
     def __init__(self, config: dict[str, Any], pip: PipRunner | None = None) -> None:
+        """Set up a build from its JSON ``config`` (``src``, ``site``, budget, sink hints)."""
         self.src = str(config["src"])
         self.site = str(config["site"])
         self.max_bytes = int(config.get("max_bytes", 256_000_000))
@@ -805,15 +824,18 @@ class Build:
         self.error = ""
 
     def remaining(self) -> float:
+        """Seconds left before the build's overall deadline."""
         return self.deadline - time.monotonic()
 
     def _install(self, args: list[str]) -> tuple[bool, str]:
+        """Run pip/uv with ``args`` against the remaining budget; ``(ok, output tail)``."""
         if self.remaining() <= 0:
             return False, "build timed out"
         code, out = self.pip(args, self.remaining())
         return code == 0, _tail(out)
 
     def install_set(self, item: InstallSet) -> bool:
+        """Install ``item`` as a whole; on failure fall back to one requirement at a time."""
         ok, out = self._install(item.args)
         if ok:
             self.installed_from.append(item.label)
@@ -849,6 +871,7 @@ class Build:
         return any_ok
 
     def run(self) -> dict[str, Any]:
+        """Detect manifests, install near- and root-level dependencies, and report the outcome."""
         started = time.perf_counter()
         root_manifests = find_manifests(self.src)
         # Manifests nearest each sink file come FIRST (installed as primary); the root manifest
@@ -995,6 +1018,10 @@ class Build:
     def _npm_install(
         self, work_dir: str, *, ci: bool, ignore_scripts: bool = False
     ) -> tuple[bool, str]:
+        """Run ``npm ci``/``install`` in ``work_dir`` under the remaining budget.
+
+        Returns ``(ok, output)``.
+        """
         remaining = self.remaining()
         if remaining <= 0:
             return False, "build timed out before npm could run"
@@ -1049,6 +1076,7 @@ class Build:
         return True
 
     def result(self, started: float, *, status: str) -> dict[str, Any]:
+        """Assemble the ``ONO_BUILD_RESULT`` JSON payload for this build."""
         return {
             "ok": status != "failed",
             "status": status,
@@ -1069,6 +1097,7 @@ class Build:
 
 
 def _last_line(text: str) -> str:
+    """The last non-empty line of ``text``, truncated to 200 characters."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return lines[-1][:200] if lines else "pip failed"
 
@@ -1099,6 +1128,7 @@ def _npm_error(text: str) -> str:
 
 
 def dir_size(root: str) -> int:
+    """Total size in bytes of every regular file under ``root``."""
     total = 0
     for dirpath, _dirs, files in os.walk(root):
         for name in files:
@@ -1200,6 +1230,7 @@ def installed_node_packages(site: str) -> list[str]:
 
 
 def _node_package_name_version(package_dir: str, fallback_name: str) -> str | None:
+    """``"name version"`` read from ``package_dir``'s ``package.json``, or ``None``."""
     pkg_path = os.path.join(package_dir, "package.json")
     try:
         with open(pkg_path, encoding="utf-8", errors="replace") as fh:
@@ -1243,6 +1274,7 @@ def installed_packages(site: str) -> list[str]:
 
 
 def main(argv: list[str], pip: PipRunner | None = None) -> int:
+    """CLI entry point: run a :class:`Build` from ``argv[0]``'s JSON config and print its result."""
     if len(argv) < 1:
         sys.stdout.write(RESULT_MARKER + json.dumps({"ok": False, "error": "usage: <json>"}) + "\n")
         return 2

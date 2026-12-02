@@ -11,6 +11,7 @@ from ono.config import get_settings
 
 
 def main() -> None:
+    """CLI entry point: load settings and run the app under uvicorn."""
     try:
         settings = get_settings()
     except ValidationError as exc:
