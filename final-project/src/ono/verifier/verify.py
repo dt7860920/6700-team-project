@@ -58,6 +58,7 @@ from ono.learning.harvest import harvest_report
 from ono.learning.memory import KnowledgeMemory
 from ono.models import Finding, Verification, VerificationCheck
 from ono.progress import ProgressCallback
+from ono.verifier.django_project import DjangoProject, find_django_project
 from ono.verifier.oracle import (
     OracleResult,
     SinkOracle,
@@ -300,7 +301,14 @@ class GradedVerifier:
                             f"({finding.cwe})"
                         )
                         try:
-                            proven = self._verify_one(scan_id, sandbox, finding, budget, dep)
+                            proven = self._verify_one(
+                                scan_id,
+                                sandbox,
+                                finding,
+                                budget,
+                                dep,
+                                django=_django_for(workspace, finding),
+                            )
                         except BudgetExhaustedError as exc:
                             report.stopped_early = str(exc)
                             stopped = True
@@ -377,6 +385,8 @@ class GradedVerifier:
         finding: Finding,
         budget: CallBudget,
         dependencies: ProvisionResult | None = None,
+        *,
+        django: DjangoProject | None = None,
     ) -> Finding:
         v = Verification()
         if dependencies is not None:
@@ -406,7 +416,12 @@ class GradedVerifier:
         note = environment_note(dependencies, language_of(finding.file)) + self._handler_note(
             toolbox, finding
         )
-        oracle = _oracle_for(finding, sandbox, timeout_s=self.settings.verifier_poc_timeout_s)
+        oracle = _oracle_for(
+            finding,
+            sandbox,
+            timeout_s=self.settings.verifier_poc_timeout_s,
+            extra_config=_django_config(django),
+        )
         canary = new_canary(finding.cwe)
         poc, poc_check = self._prove_reachable(
             scan_id,
@@ -420,6 +435,7 @@ class GradedVerifier:
             v,
             memory_hint,
             note,
+            django_settings=django.settings_module if django else "",
         )
         v.checks.append(poc_check)
         if poc is not None:
@@ -452,6 +468,8 @@ class GradedVerifier:
         v: Verification,
         memory_hint: str = "",
         note: str = "",
+        *,
+        django_settings: str = "",
     ) -> tuple[Poc | None, VerificationCheck]:
         previous: Poc | None = None
         failure = ""  # the full explanation, for the prover's next attempt
@@ -476,6 +494,7 @@ class GradedVerifier:
                 failure=failure,
                 memory_hint=memory_hint,
                 environment_note=note,
+                django_settings=django_settings,
             )
             v.model_calls += traj.model_calls
             self.trajectories.write(traj)
@@ -735,7 +754,11 @@ def _enclosing(numbered_lines: str) -> tuple[str, str]:
 
 
 def _oracle_for(
-    finding: Finding, sandbox: SandboxExecutor, *, timeout_s: float
+    finding: Finding,
+    sandbox: SandboxExecutor,
+    *,
+    timeout_s: float,
+    extra_config: dict[str, object] | None = None,
 ) -> SinkOracleProtocol:
     """Pick the Python or JS/TS sink oracle for ``finding``'s file (see ``oracle_supports``,
     which already refused anything that is neither before this is ever called)."""
@@ -744,7 +767,28 @@ def _oracle_for(
         return JsSinkOracle(sandbox, timeout_s=timeout_s)
     if language == "php":
         return PhpSinkOracle(sandbox, timeout_s=timeout_s)
-    return SinkOracle(sandbox, timeout_s=timeout_s)
+    return SinkOracle(sandbox, timeout_s=timeout_s, extra_config=extra_config)
+
+
+def _django_for(workspace: Path, finding: Finding) -> DjangoProject | None:
+    """The Django project a Python finding belongs to (see django_project.py), else None."""
+    if language_of(finding.file) != "python":
+        return None
+    return find_django_project(workspace, finding.file)
+
+
+def _django_config(django: DjangoProject | None) -> dict[str, object]:
+    """The oracle config for a Django finding: its project folder importable, its own
+    settings loaded and its tables created before the PoC runs."""
+    if django is None:
+        return {}
+    config: dict[str, object] = {
+        "django_settings": django.settings_module,
+        "django_migrate": True,
+    }
+    if django.project_dir:
+        config["import_dirs"] = [django.project_dir]
+    return config
 
 
 def _dedupe(items: Sequence[str]) -> list[str]:

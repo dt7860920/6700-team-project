@@ -18,6 +18,7 @@ import json
 import logging
 import secrets
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any, Protocol
@@ -246,8 +247,8 @@ def stage_command(poc_code: str) -> str:
     )
 
 
-def oracle_command(finding: Finding, canary: str) -> str:
-    config = {
+def oracle_command(finding: Finding, canary: str, extra: Mapping[str, Any] | None = None) -> str:
+    config: dict[str, Any] = {
         "cwe": finding.cwe,
         "sink_file": finding.file,
         "line_start": finding.line_range[0],
@@ -259,6 +260,10 @@ def oracle_command(finding: Finding, canary: str) -> str:
         # by the oracle only if the directory exists - a no-deps jail is unaffected.
         "sys_path": [SANDBOX_DEPS],
     }
+    # Per-target setup the verifier found host-side (see django_project.py):
+    # "import_dirs" (workspace-relative folders to put on sys.path after the root),
+    # "django_settings" and "django_migrate".
+    config.update(extra or {})
     return f"python3 -I {ORACLE_FILE} {shlex.quote(json.dumps(config))}"
 
 
@@ -425,9 +430,16 @@ class SinkOracleProtocol(Protocol):
 class SinkOracle:
     """Runs PoCs for one finding inside one jail."""
 
-    def __init__(self, sandbox: SandboxExecutor, *, timeout_s: float) -> None:
+    def __init__(
+        self,
+        sandbox: SandboxExecutor,
+        *,
+        timeout_s: float,
+        extra_config: Mapping[str, Any] | None = None,
+    ) -> None:
         self.sandbox = sandbox
         self.timeout_s = timeout_s
+        self.extra_config = dict(extra_config or {})
         self.runs = 0
 
     def stage(self, poc_code: str) -> str:
@@ -441,7 +453,9 @@ class SinkOracle:
     def run_staged(self, finding: Finding, canary: str) -> OracleResult:
         """Run the oracle against whatever PoC is currently staged on disk."""
         self.runs += 1
-        run = self.sandbox.run(oracle_command(finding, canary), timeout_s=self.timeout_s)
+        run = self.sandbox.run(
+            oracle_command(finding, canary, self.extra_config), timeout_s=self.timeout_s
+        )
         result = parse_result(run)
         log.info(
             "oracle[%s]: %s (exit %s, %.0f ms, %d hit(s))",
@@ -459,7 +473,9 @@ class SinkOracle:
         if error:
             return OracleResult(ok=False, error=error)
         self.runs += 1
-        run = self.sandbox.run(oracle_command(finding, canary), timeout_s=self.timeout_s)
+        run = self.sandbox.run(
+            oracle_command(finding, canary, self.extra_config), timeout_s=self.timeout_s
+        )
         result = parse_result(run)
         log.info(
             "oracle[%s]: %s (exit %s, %.0f ms, %d hit(s))",

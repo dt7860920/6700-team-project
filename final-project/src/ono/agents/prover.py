@@ -54,6 +54,7 @@ def run_prover(
     failure: str = "",
     memory_hint: str = "",
     environment_note: str = "",
+    django_settings: str = "",
 ) -> ReactOutcome[Poc]:
     """One bounded attempt. ``previous`` / ``failure`` carry the verifier's feedback;
     ``memory_hint`` is a prior verified PoC for this sink class (the learning loop);
@@ -69,6 +70,7 @@ def run_prover(
             failure,
             memory_hint,
             environment_note,
+            django_settings,
         ),
         toolbox=toolbox,
         budget=budget,
@@ -91,6 +93,7 @@ def _task_prompt(
     failure: str,
     memory_hint: str = "",
     environment_note: str = "",
+    django_settings: str = "",
 ) -> str:
     trace = "\n".join(f"  {t.file}:{t.line}  {t.symbol}  ({t.note})" for t in f.trace) or "  -"
     text = (
@@ -107,7 +110,7 @@ def _task_prompt(
     # long scaffold, the live run's model ignored which handler to mount).
     if environment_note:
         text += environment_note.strip() + "\n\n"
-    text += f"{scaffold_for(f, window_text)}\n\n"
+    text += f"{scaffold_for(f, window_text, django_settings=django_settings)}\n\n"
     if memory_hint and previous is None:
         text += memory_hint + "\n\n"
     if previous is not None:
@@ -175,9 +178,17 @@ def _language_ok(code: str, *, is_js: bool) -> tuple[bool, str]:
     return True, ""
 
 
+# A fenced block that is itself a tool call ({"tool": "submit_poc", "args": {...}}) whose JSON
+# did not parse - a backtick string, an unescaped quote. Taking it as the script ran the JSON
+# text as the PoC: a bare dict is valid Python, so the "proof" did nothing and was recorded as
+# "never reached the sink" (DVGA core/views.py:320, dvws-node storage.js:105).
+_JSON_ACTION = re.compile(r"""^\s*\{\s*["']?(?:tool|name|action|function)["']?\s*:""")
+
+
 def _bare_script(text: str) -> ToolCall | None:
-    """A reply that is just a fenced code block (any language) is taken as the submission."""
+    """A reply that is just a fenced code block (any language) is taken as the submission,
+    unless that block is a malformed JSON action: then the parse error goes back to the model."""
     match = _CODE_FENCE.search(text)
-    if match is None:
+    if match is None or _JSON_ACTION.match(match.group(1)):
         return None
     return ToolCall(name="submit_poc", args={"code": match.group(1)})

@@ -72,7 +72,17 @@ def parse_reply(reply: ModelReply) -> list[ToolCall] | ParseFailure:
         call = _action_from(data)
         if call is not None:
             return [call]
+    if _BROKEN_ACTION.search(text):
+        return ParseFailure(
+            "your JSON action is not valid JSON, so it could not be read. Inside a JSON "
+            'string, escape every double quote as \\" and every newline as \\n, and do not '
+            "use backtick (`) strings. " + render_action_format()
+        )
     return ParseFailure("could not find a JSON action in your reply. " + render_action_format())
+
+
+# Looks like {"tool": ...} but did not parse (checked only after every candidate failed).
+_BROKEN_ACTION = re.compile(r"""\{\s*["']?(?:tool|name|action|function)["']?\s*:""")
 
 
 def extract_json_object(text: str) -> dict[str, Any] | None:

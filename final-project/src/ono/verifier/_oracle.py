@@ -865,6 +865,17 @@ def run_oracle(config: dict[str, Any], root: str) -> dict[str, Any]:
     inside = os.path.commonpath([sink_dir, os.path.realpath(root)]) == os.path.realpath(root)
     if inside and os.path.isdir(sink_dir) and sink_dir not in sys.path:
         sys.path.insert(sys.path.index(root) + 1, sink_dir)
+    # Folders the verifier found host-side, such as a Django project kept below the root
+    # (Tiredful-API/manage.py next to its Tiredful_API settings package), right after the root.
+    for rel in config.get("import_dirs") or []:
+        extra_dir = os.path.realpath(os.path.join(root, str(rel)))
+        real_root = os.path.realpath(root)
+        if (
+            os.path.commonpath([extra_dir, real_root]) == real_root
+            and os.path.isdir(extra_dir)
+            and extra_dir not in sys.path
+        ):
+            sys.path.insert(sys.path.index(root) + 1, extra_dir)
     # Provisioned third-party packages (the jail's read-only /deps). The oracle runs under
     # ``python3 -I`` so PYTHONPATH is ignored on purpose; the Executor-controlled directory
     # is appended explicitly - AFTER the workspace and the stdlib, so nothing in it can
@@ -873,8 +884,9 @@ def run_oracle(config: dict[str, Any], root: str) -> dict[str, Any]:
     for extra in config.get("sys_path") or []:
         if isinstance(extra, str) and os.path.isdir(extra) and extra not in sys.path:
             sys.path.append(extra)
-    installed = _install_hooks(state)
     os.chdir(root)
+    setup = _prepare_django(config)
+    installed = _install_hooks(state)
     out, err = io.StringIO(), io.StringIO()
     real_out, real_err = sys.stdout, sys.stderr
     poc_error = ""
@@ -909,7 +921,38 @@ def run_oracle(config: dict[str, Any], root: str) -> dict[str, Any]:
         "poc_stdout": out.getvalue()[-TAIL_CHARS:],
         "poc_stderr": err.getvalue()[-TAIL_CHARS:],
         "duration_ms": duration_ms,
+        "setup": setup,
     }
+
+
+def _prepare_django(config: dict[str, Any]) -> str:
+    """Point Django at the project's own settings and create its tables, before the PoC.
+
+    ``setdefault``: a PoC that sets ``DJANGO_SETTINGS_MODULE`` itself still wins. Runs
+    before the hooks are installed and with the payload absent from every argument, so
+    migration SQL can never count as a hit; the connections it opened are closed so the
+    PoC's queries go through freshly hooked ``connect`` calls. Never raises: a project
+    whose migrations fail (no database server in the jail, a broken migration) still gets
+    its PoC run, and the reason is returned for the record.
+    """
+    module = str(config.get("django_settings") or "")
+    if not module:
+        return ""
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", module)
+    if not config.get("django_migrate"):
+        return f"DJANGO_SETTINGS_MODULE={module}"
+    real_out, real_err = sys.stdout, sys.stderr
+    sys.stdout = sys.stderr = io.StringIO()
+    try:
+        importlib.import_module("django").setup()
+        management = importlib.import_module("django.core.management")
+        management.call_command("migrate", run_syncdb=True, interactive=False, verbosity=0)
+        importlib.import_module("django.db").connections.close_all()
+        return f"DJANGO_SETTINGS_MODULE={module}; migrated"
+    except BaseException as exc:  # setup must never stop the PoC run
+        return f"DJANGO_SETTINGS_MODULE={module}; migrate failed: {type(exc).__name__}: {exc}"[:400]
+    finally:
+        sys.stdout, sys.stderr = real_out, real_err
 
 
 def main(argv: list[str], root: str | None = None) -> int:

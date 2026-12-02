@@ -348,8 +348,11 @@ _GENERIC_SCAFFOLD_BY_LANGUAGE: dict[str, str] = {
 }
 
 
-def scaffold_for(finding: Finding, window_text: str) -> str:
-    """The scaffold block injected into the prover's task prompt for this finding."""
+def scaffold_for(finding: Finding, window_text: str, *, django_settings: str = "") -> str:
+    """The scaffold block injected into the prover's task prompt for this finding.
+
+    ``django_settings`` is the project's real settings module, read from its manage.py by
+    the verifier; it replaces the ``<project>.settings`` placeholder the model used to guess."""
     language = language_of(finding.file) or "python"
     framework = detect_framework(finding, window_text)
     parts: list[str] = [
@@ -369,9 +372,20 @@ def scaffold_for(finding: Finding, window_text: str) -> str:
     if hint:
         parts.append(hint)
         parts.append("")
+    if django_settings:
+        framework = "django"  # manage.py settles it, whatever markers the window shows
     if framework and framework in _FRAMEWORK_SCAFFOLDS:
         parts.append(f"Detected framework: {framework}.")
-        parts.append(_FRAMEWORK_SCAFFOLDS[framework])
+        recipe = _FRAMEWORK_SCAFFOLDS[framework]
+        if framework == "django" and django_settings:
+            recipe = recipe.replace("<project>.settings", django_settings)
+            recipe += (
+                f"\n  # The settings module is {django_settings} (from the project's own "
+                "manage.py); use exactly this name, do not guess another. Do not call "
+                "settings.configure(): the harness has already loaded these settings and "
+                "created the database tables."
+            )
+        parts.append(recipe)
         parts.append("")
     if language == "javascript":
         parts += [_HANDLER_SCAFFOLD_JS, ""]
