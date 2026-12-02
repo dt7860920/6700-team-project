@@ -87,14 +87,17 @@ class ScaReport(BaseModel):
 
     @property
     def malicious(self) -> list[DependencyFinding]:
+        """The subset of findings that are OSV ``MAL-`` malicious-package advisories."""
         return [f for f in self.findings if f.is_malicious]
 
 
 def _default_client(settings: Settings) -> OsvClient:
+    """Default :data:`ClientFactory`: an :class:`OsvClient` built from ``settings``."""
     return OsvClient(base_url=settings.osv_api_url, timeout_s=settings.sca_timeout_s)
 
 
 def _default_intel(settings: Settings) -> IntelClient:
+    """Default :data:`IntelFactory`: an :class:`IntelClient` built from ``settings``."""
     return IntelClient(
         kev_url=settings.cisa_kev_url,
         epss_api_url=settings.epss_api_url,
@@ -208,6 +211,7 @@ def _paths_by_triple(deps: list[ParsedDep]) -> dict[Triple, list[str]]:
 def _build_findings(
     vulns: dict[Triple, list[Vuln]], paths_by_triple: dict[Triple, list[str]]
 ) -> list[DependencyFinding]:
+    """Turn OSV results into findings, one per vulnerable/malicious triple, malicious-first."""
     findings: list[DependencyFinding] = []
     for triple, records in vulns.items():
         if not records:
@@ -235,6 +239,7 @@ def _build_findings(
 
 
 def _ok_detail(findings: list[DependencyFinding], scanned: int) -> str:
+    """The ``status="ok"`` detail line: counts of vulnerable vs. malicious dependencies."""
     malicious = sum(1 for f in findings if f.is_malicious)
     vulnerable = len(findings) - malicious
     return (
@@ -245,4 +250,5 @@ def _ok_detail(findings: list[DependencyFinding], scanned: int) -> str:
 
 
 def _dedupe(items: list[str]) -> list[str]:
+    """Drop empty strings and duplicates, preserving first-seen order."""
     return list(dict.fromkeys(i for i in items if i))

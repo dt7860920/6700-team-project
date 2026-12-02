@@ -75,6 +75,7 @@ def pack_workspace(root: Path, *, max_bytes: int) -> bytes:
 
 
 def _dir_info(name: str) -> tarfile.TarInfo:
+    """Build a tar directory entry for ``name``, owned by the sandbox uid."""
     info = tarfile.TarInfo(name)
     info.type = tarfile.DIRTYPE
     info.mode = 0o755
@@ -108,6 +109,7 @@ def validate_archive(
 
 
 def _validate_stream(fileobj: IO[bytes], *, max_bytes: int, max_members: int) -> int:
+    """Stream-validate an open gzip-tar, enforcing member and size limits as it goes."""
     total = 0
     count = 0
     try:

@@ -297,6 +297,7 @@ class JailConfig:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
+        """Build a :class:`JailConfig` from the Executor's ``Settings``."""
         return cls(
             image=settings.sandbox_image,
             image_node=settings.sandbox_image_node,
@@ -323,6 +324,7 @@ class JailConfig:
 
     @property
     def deps_max_bytes(self) -> int:
+        """``deps_mb`` in bytes."""
         return self.deps_mb * 1_000_000
 
 
@@ -497,6 +499,8 @@ def builder_kwargs(
 
 
 def _security_opt(config: JailConfig) -> list[str]:
+    """``security_opt`` for ``containers.run``: always ``no-new-privileges``, plus the
+    seccomp profile when one is configured."""
     security_opt = ["no-new-privileges:true"]
     if config.seccomp_profile is not None:
         security_opt.append(f"seccomp={config.seccomp_profile}")
@@ -504,6 +508,8 @@ def _security_opt(config: JailConfig) -> list[str]:
 
 
 def _resource_limits(config: JailConfig) -> dict[str, Any]:
+    """``containers.run`` kwargs enforcing ``config``'s memory/CPU/PID/core caps (shared by
+    the jail and the builder)."""
     return {
         "mem_limit": f"{config.mem_mb}m",
         "memswap_limit": f"{config.mem_mb}m",  # == mem_limit -> no swap
@@ -525,6 +531,8 @@ def _resource_limits(config: JailConfig) -> dict[str, Any]:
 
 @dataclass(slots=True)
 class _ExecOutcome:
+    """Result of one ``docker exec`` run through :func:`_exec_in`."""
+
     stdout: bytes
     stderr: bytes
     exit_code: int | None
@@ -533,6 +541,7 @@ class _ExecOutcome:
     truncated: bool
 
     def stderr_tail(self) -> str:
+        """Last ``_STDERR_TAIL`` bytes of stderr, decoded and stripped - for error messages."""
         return self.stderr.decode("utf-8", "replace")[-_STDERR_TAIL:].strip()
 
 
@@ -637,6 +646,8 @@ def _exec_in(
 
 
 def _exit_code_of(api: Any, exec_id: str) -> int | None:
+    """Poll ``exec_inspect`` for ``exec_id``'s exit code, waiting up to ``_EXIT_CODE_WAIT_S``;
+    ``None`` if it never settles or the daemon is unreachable."""
     until = time.monotonic() + _EXIT_CODE_WAIT_S
     while True:
         try:
@@ -687,14 +698,17 @@ class Sandbox:
     # -- lifecycle --------------------------------------------------------------
     @property
     def config(self) -> JailConfig:
+        """This sandbox's manager's :class:`JailConfig`."""
         return self.manager.config
 
     @property
     def expires_at(self) -> datetime:
+        """When this sandbox's TTL lapses (``created_at`` + ``config.ttl_s``)."""
         return self.created_at + timedelta(seconds=self.config.ttl_s)
 
     @property
     def effective_image(self) -> str:
+        """The image this sandbox actually runs, falling back to ``config.image`` if unset."""
         return self.image or self.config.image
 
     @property
@@ -703,6 +717,7 @@ class Sandbox:
         return builder_image_for(self.config, self.effective_image)
 
     def info(self) -> SandboxInfo:
+        """Snapshot this sandbox's current state as a :class:`SandboxInfo`."""
         return SandboxInfo(
             sandbox_id=self.sandbox_id,
             scan_id=self.scan_id,
@@ -895,11 +910,13 @@ class Sandbox:
             return self.info()
 
     def _mark_dead(self, reason: str) -> None:
+        """Mark the sandbox dead and remove its container; logs ``reason``."""
         log.warning("sandbox %s: marking dead - %s", self.sandbox_id, reason)
         self.status = "dead"
         self._remove_container()
 
     def _require_running(self) -> str:
+        """The running container id, or raise :class:`SandboxNotRunningError`."""
         if self.status == "destroyed":
             raise SandboxNotRunningError("sandbox has been destroyed")
         if self.status != "running" or self.container_id is None:
@@ -936,6 +953,8 @@ class Sandbox:
             raise DockerUnavailableError(f"docker daemon unreachable: {exc}") from exc
 
     def _translate_exec_error(self, exc: docker.errors.APIError) -> SandboxError:
+        """Map a docker ``APIError`` from an exec to a :class:`SandboxError`, marking the
+        sandbox dead if the container died."""
         detail = _api_detail(exc)
         if "is not running" in detail or isinstance(exc, docker.errors.NotFound):
             self._mark_dead(f"container gone: {detail}")
@@ -946,6 +965,7 @@ class Sandbox:
         return SandboxError(f"exec failed: {detail}")
 
     def _container_running(self) -> bool:
+        """Whether the container is currently reported ``Running`` by the daemon."""
         if self.container_id is None:
             return False
         try:
@@ -1002,6 +1022,8 @@ class Sandbox:
     def _guest(
         self, op: str, args: dict[str, Any], *, stdin: bytes | None = None
     ) -> dict[str, Any]:
+        """Invoke the in-jail guest helper's ``op`` with ``args``, returning its parsed JSON
+        result; raises on timeout, non-zero exit, bad JSON, or an ``ok: false`` response."""
         cap = self.config.output_cap_bytes + _GUEST_OVERHEAD_BYTES
         cmd = ["python3", "-I", "-S", "-c", GUEST_SOURCE, op, json.dumps(args)]
         outcome = self._exec(cmd, stdin=stdin, timeout_s=_GUEST_TIMEOUT_S, cap_bytes=cap)
@@ -1034,6 +1056,8 @@ class Sandbox:
         return self._read(path, start, end)
 
     def _read(self, path: str, start: int | None, end: int | None) -> FileContent:
+        """Shared implementation of :meth:`read_file`/:meth:`read_lines` via the guest's
+        ``read`` op."""
         rel = validate_rel_path(path)
         with self._lock:
             result = self._guest(
@@ -1056,6 +1080,7 @@ class Sandbox:
         )
 
     def tree(self, path: str = ".", *, max_entries: int = 2000, max_depth: int = 12) -> TreeListing:
+        """List the workspace tree under ``path``, bounded by ``max_entries``/``max_depth``."""
         rel = validate_rel_path(path, allow_root=True)
         with self._lock:
             result = self._guest(
@@ -1066,6 +1091,7 @@ class Sandbox:
     def grep(
         self, pattern: str, path: str = ".", *, ignore_case: bool = False, max_matches: int = 200
     ) -> GrepResult:
+        """Search the workspace for ``pattern`` under ``path``, bounded by ``max_matches``."""
         check_grep_pattern(pattern)
         rel = validate_rel_path(path, allow_root=True)
         with self._lock:
@@ -1189,6 +1215,7 @@ class Sandbox:
 
 
 def _last_line(text: str) -> str:
+    """Last non-blank, stripped line of ``text``, or ``""``."""
     for line in reversed(text.splitlines()):
         if line.strip():
             return line.strip()
@@ -1289,6 +1316,7 @@ def _close_exec_socket(sock: Any, raw: Any) -> None:
 
 
 def _api_detail(exc: docker.errors.APIError) -> str:
+    """Human-readable message from a docker ``APIError`` (its explanation, decoded if needed)."""
     explanation = getattr(exc, "explanation", None)
     if isinstance(explanation, bytes):
         explanation = explanation.decode("utf-8", "replace")
@@ -1321,6 +1349,8 @@ class SandboxManager:
     """Creates, tracks, sweeps and destroys sandboxes. One per Executor process."""
 
     def __init__(self, config: JailConfig, client: Any | None = None) -> None:
+        """Create a manager with no sandboxes yet; the Docker client and snapshot dir are
+        created lazily."""
         self.config = config
         self._client: Any | None = client
         self._client_lock = threading.Lock()
@@ -1374,6 +1404,7 @@ class SandboxManager:
             return self._client
 
     def ping(self) -> bool:
+        """Whether the Docker daemon answers; ``False`` (never raises) if it can't be reached."""
         try:
             return bool(self.client.ping())
         except (
@@ -1384,6 +1415,8 @@ class SandboxManager:
             return False
 
     def ensure_image(self, image: str) -> None:
+        """Pull ``image`` if the daemon doesn't already have it (cached per manager after the
+        first check)."""
         if image in self._pulled:
             return
         try:
@@ -1471,10 +1504,12 @@ class SandboxManager:
         return sandbox
 
     def get(self, sandbox_id: str) -> Sandbox | None:
+        """The tracked sandbox for ``sandbox_id``, or ``None``."""
         with self._lock:
             return self._sandboxes.get(sandbox_id)
 
     def active(self) -> list[Sandbox]:
+        """All currently tracked sandboxes."""
         with self._lock:
             return list(self._sandboxes.values())
 
@@ -1483,10 +1518,12 @@ class SandboxManager:
         sandbox.destroy()
 
     def _forget(self, sandbox: Sandbox) -> None:
+        """Drop ``sandbox`` from the tracking table."""
         with self._lock:
             self._sandboxes.pop(sandbox.sandbox_id, None)
 
     def destroy_all(self) -> None:
+        """Destroy every tracked sandbox."""
         for sandbox in self.active():
             sandbox.destroy()
 
@@ -1524,6 +1561,8 @@ class SandboxManager:
         started = time.perf_counter()
 
         def failed(detail: str, **extra: Any) -> tuple[None, ProvisionResult]:
+            """Log and build the ``(None, failed ProvisionResult)`` return pair for an
+            aborted build."""
             log.warning("sandbox %s: dependency build failed: %s", sandbox.sandbox_id, detail)
             return None, ProvisionResult(
                 status="failed",
@@ -1744,11 +1783,14 @@ class SandboxManager:
         return removed
 
     def start_sweeper(self, interval_s: float | None = None) -> None:
+        """Start the background thread that periodically calls :meth:`sweep`, if not
+        already running."""
         if self._sweeper is not None:
             return
         interval = interval_s if interval_s is not None else max(15.0, self.config.ttl_s / 4)
 
         def loop() -> None:
+            """Sweeper thread body: call :meth:`sweep` every ``interval`` seconds until stopped."""
             while not self._stop.wait(interval):
                 try:
                     self.sweep()
@@ -1773,11 +1815,14 @@ class SandboxManager:
 
 
 def _unlink_quietly(path: Path) -> None:
+    """Delete ``path``, ignoring any ``OSError``."""
     with contextlib.suppress(OSError):
         path.unlink()
 
 
 def _parse_build_result(outcome: _ExecOutcome) -> dict[str, Any] | None:
+    """Extract the builder's JSON result line (prefixed ``BUILD_RESULT_MARKER``) from its
+    stdout, or ``None`` if missing or malformed."""
     text = outcome.stdout.decode("utf-8", "replace")
     line = next(
         (ln for ln in reversed(text.splitlines()) if ln.startswith(BUILD_RESULT_MARKER)), None
@@ -1792,6 +1837,7 @@ def _parse_build_result(outcome: _ExecOutcome) -> dict[str, Any] | None:
 
 
 def _container_ttl(container: Any, default: float) -> float:
+    """This container's ``LABEL_TTL`` override, or ``default`` if unset or invalid."""
     labels = container.labels or {}
     raw = labels.get(LABEL_TTL)
     if not raw:
@@ -1803,6 +1849,8 @@ def _container_ttl(container: Any, default: float) -> float:
 
 
 def _container_created_epoch(container: Any) -> float | None:
+    """This container's creation time as a Unix epoch, from ``LABEL_CREATED`` or else the
+    daemon's ``Created`` timestamp."""
     labels = container.labels or {}
     raw = labels.get(LABEL_CREATED)
     if raw:

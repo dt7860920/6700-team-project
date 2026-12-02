@@ -153,6 +153,7 @@ _parsers: dict[str, _TSParser] = {}
 
 
 def _parser(grammar: str) -> _TSParser:
+    """Lazily build and cache the tree-sitter parser for ``grammar`` (js/typescript/tsx)."""
     parser = _parsers.get(grammar)
     if parser is None:
         if grammar == "typescript":
@@ -179,6 +180,7 @@ def parse_js(path: Path, rel: str) -> Module:
 def lower_js(
     source: bytes | str, rel: str, *, language: Language = "javascript", grammar: str = ""
 ) -> Module:
+    """Parse JS/TS ``source`` and lower it into a :class:`Module` IR; never raises."""
     module = Module(file=rel, language=language)
     if not AVAILABLE:  # pragma: no cover
         module.parse_error = f"tree-sitter unavailable: {_IMPORT_ERROR}"
@@ -209,6 +211,7 @@ def lower_js(
 
 
 def _text(node: Node) -> str:
+    """Return ``node``'s source text, whitespace-collapsed and truncated to ``_MAX_TEXT``."""
     raw = node.text
     if raw is None:
         return ""
@@ -216,15 +219,20 @@ def _text(node: Node) -> str:
 
 
 def _line(node: Node) -> int:
+    """1-based source line of ``node``."""
     return node.start_point.row + 1
 
 
 def _unquote(text: str) -> str:
+    """Strip surrounding quote/backtick characters from ``text``."""
     return text.strip().strip("\"'`")
 
 
 class _Lowerer:
+    """Tree-sitter JS/TS AST -> IR lowering pass; walks one module's parse tree."""
+
     def __init__(self, module: Module, language: Language) -> None:
+        """Initialize per-module lowering state, starting at the module's top-level function."""
         self.module = module
         self.language = language
         self.fn: Function = module.functions[0]
@@ -235,6 +243,7 @@ class _Lowerer:
 
     # -- statements -------------------------------------------------------------------
     def block(self, node: Node, fn: Function) -> None:
+        """Lower ``node``'s children as statements with ``fn`` as the active function."""
         previous = self.fn
         self.fn = fn
         try:
@@ -244,6 +253,7 @@ class _Lowerer:
             self.fn = previous
 
     def stmt(self, node: Node, *, exported: bool = False, default: bool = False) -> None:
+        """Lower a single statement node, recursing into its children for unhandled types."""
         t = node.type
         if t in _SKIP_TYPES:
             if t == "import_statement":
@@ -311,15 +321,18 @@ class _Lowerer:
                 self.stmt(child)
 
     def field_stmt(self, node: Node, field: str) -> None:
+        """Lower ``node``'s ``field`` child as a statement, if present."""
         child = node.child_by_field_name(field)
         if child is not None:
             self.stmt(child)
 
     def field_expr(self, node: Node, field: str) -> Expr | None:
+        """Lower ``node``'s ``field`` child as an expression, if present."""
         child = node.child_by_field_name(field)
         return self.expr(child) if child is not None else None
 
     def import_statement(self, node: Node) -> None:
+        """Bind an ``import`` statement's named/namespace/default specifiers to their module."""
         source = node.child_by_field_name("source")
         if source is None:
             return
@@ -346,6 +359,7 @@ class _Lowerer:
                         self.module.imports[bound] = f"{module_name}.{_text(name)}"
 
     def export_statement(self, node: Node) -> None:
+        """Lower ``export ...``: a declaration, an exported value, or a ``{ a, b as c }`` clause."""
         default = any(c.type == "default" for c in node.children)
         declaration = node.child_by_field_name("declaration")
         value = node.child_by_field_name("value")
@@ -372,6 +386,7 @@ class _Lowerer:
                         self.exported_names.add(_text(spec_name))
 
     def declarator(self, node: Node, *, exported: bool) -> None:
+        """Lower a declarator, binding ``require`` calls and destructuring patterns."""
         name_node = node.child_by_field_name("name")
         value_node = node.child_by_field_name("value")
         if name_node is None:
@@ -388,6 +403,7 @@ class _Lowerer:
         self.destructure(name_node, value, _line(node))
 
     def bind_require(self, pattern: Node, module_name: str) -> None:
+        """Bind ``require(module_name)``'s destructured identifiers to ``module_name.<key>``."""
         if pattern.type == "identifier":
             self.module.imports[_text(pattern)] = module_name
         elif pattern.type == "object_pattern":
@@ -401,6 +417,7 @@ class _Lowerer:
                         self.module.imports[_text(val)] = f"{module_name}.{_text(key)}"
 
     def class_body(self, node: Node, *, exported: bool) -> None:
+        """Lower a class body: decorated methods become functions, fields become assigns."""
         name_node = node.child_by_field_name("name")
         owner = _text(name_node) if name_node is not None else "<class>"
         body = node.child_by_field_name("body")
@@ -439,6 +456,7 @@ class _Lowerer:
         exported: bool = False,
         default: bool = False,
     ) -> Function:
+        """Lower a function/method/arrow/class-expression node into a :class:`Function` and body."""
         name_node = node.child_by_field_name("name")
         name = _text(name_node) if name_node is not None else hint
         if not name:
@@ -474,6 +492,7 @@ class _Lowerer:
         return fn
 
     def params(self, node: Node) -> tuple[tuple[str, ...], list[Assign]]:
+        """Collect parameter names, synthesizing names and destructuring assigns for patterns."""
         names: list[str] = []
         assigns: list[Assign] = []
         single = node.child_by_field_name("parameter")
@@ -511,14 +530,17 @@ class _Lowerer:
 
     # -- assignments ------------------------------------------------------------------
     def assign(self, line: int, targets: tuple[str, ...], value: Expr) -> None:
+        """Record an assignment of ``value`` to ``targets`` on the active function, if any."""
         if targets:
             self.fn.assigns.append(Assign(line=line, targets=targets, value=value))
 
     def destructure(self, pattern: Node, value: Expr, line: int) -> None:
+        """Lower ``pattern = value`` (plain or destructuring) and record the resulting assigns."""
         for a in self.destructure_list(pattern, value, line):
             self.fn.assigns.append(a)
 
     def destructure_list(self, pattern: Node, value: Expr, line: int) -> list[Assign]:
+        """Recursively resolve a (possibly nested) destructuring pattern into flat assigns."""
         t = pattern.type
         if t in ("identifier", "shorthand_property_identifier_pattern"):
             return [Assign(line=line, targets=(_text(pattern),), value=value)]
@@ -585,6 +607,7 @@ class _Lowerer:
     def expr(
         self, node: Node, *, register: bool = True, hint: str = "", exported: bool = False
     ) -> Expr:
+        """Lower an expression node to an :class:`Expr`, dispatching on tree-sitter node type."""
         t = node.type
         line = _line(node)
         if t in ("identifier", "this", "super", "shorthand_property_identifier"):
@@ -700,6 +723,7 @@ class _Lowerer:
         return Expr("other", children=children, line=line, text=_text(node))
 
     def call(self, node: Node, *, register: bool) -> Expr:
+        """Lower a call/``new``; a literal ``require(...)`` resolves to its module name."""
         line = _line(node)
         callee_node = node.child_by_field_name("function") or node.child_by_field_name(
             "constructor"
@@ -739,6 +763,7 @@ class _Lowerer:
         return call
 
     def object(self, node: Node, *, register: bool) -> Expr:
+        """Lower an object literal to a ``collection``, keeping key->value pairs as kwargs."""
         line = _line(node)
         values: list[Expr] = []
         kwargs: list[tuple[str, Expr]] = []
@@ -803,6 +828,7 @@ class _Lowerer:
 
     # -- entry points -----------------------------------------------------------------
     def finish(self) -> None:
+        """Finalize the module: mark exports, route registrations, then entry-point functions."""
         for fn in self.module.functions:
             if fn.name in self.exported_names or fn.name == self.default_export:
                 fn.exported = True
@@ -824,6 +850,7 @@ class _Lowerer:
                 self.registration(call)
 
     def registration(self, call: Expr) -> None:
+        """If ``call`` is a route/server/event registration, mark its handler's entry point."""
         if call.kind != "call":
             return
         path = self.module.resolve(chain(call))
@@ -891,6 +918,7 @@ class _Lowerer:
                     fn.entry = _data_entry(fn, "event", f"{root}.on({event!r})")
 
     def hapi_route(self, call: Expr) -> None:
+        """Mark the handler of a hapi ``server.route({method, path, handler})`` call."""
         config = call.args[0]
         handler = config.kwarg("handler")
         method = config.kwarg("method")
@@ -916,10 +944,12 @@ class _Lowerer:
 
 
 def _module_name(name: str) -> str:
+    """Strip a ``node:`` protocol prefix from an import/require specifier."""
     return name[5:] if name.startswith("node:") else name
 
 
 def _is_require(node: Node) -> bool:
+    """True if ``node`` is a (possibly parenthesized/awaited) ``require(...)`` call."""
     if node.type in _TRANSPARENT:
         inner = _first_expr_child(node)
         return inner is not None and _is_require(inner)
@@ -930,6 +960,7 @@ def _is_require(node: Node) -> bool:
 
 
 def _is_require_member(node: Node) -> bool:
+    """True if ``node`` is ``require(...).prop``."""
     if node.type != "member_expression":
         return False
     obj = node.child_by_field_name("object")
@@ -937,6 +968,7 @@ def _is_require_member(node: Node) -> bool:
 
 
 def _first_expr_child(node: Node) -> Node | None:
+    """Return the first child of ``node`` that is an expression type, if any."""
     for child in node.named_children:
         if child.type in _EXPR_TYPES:
             return child
@@ -944,6 +976,7 @@ def _first_expr_child(node: Node) -> Node | None:
 
 
 def _decorator_expr(node: Node) -> Node:
+    """Return a ``decorator`` node's wrapped expression (falls back to the node itself)."""
     for child in node.named_children:
         if child.type in _EXPR_TYPES:
             return child
@@ -951,6 +984,7 @@ def _decorator_expr(node: Node) -> Node:
 
 
 def _request_entry(fn: Function, kind: str, detail: str, *, any_prop: bool = False) -> EntryPoint:
+    """Build an :class:`EntryPoint` treating ``fn``'s first param as the request object."""
     return EntryPoint(
         file=fn.file,
         line=fn.start,
@@ -964,6 +998,7 @@ def _request_entry(fn: Function, kind: str, detail: str, *, any_prop: bool = Fal
 
 
 def _data_entry(fn: Function, kind: str, detail: str) -> EntryPoint:
+    """Build an :class:`EntryPoint` treating all of ``fn``'s params as tainted data."""
     return EntryPoint(
         file=fn.file,
         line=fn.start,
@@ -990,6 +1025,7 @@ def _decorator_entry(module: Module, fn: Function) -> EntryPoint | None:
 
 
 def _exported_entry(fn: Function, default_export: str) -> EntryPoint | None:
+    """Entry-point an exported handler: AWS Lambda ``(event, ...)`` or an Express-style handler."""
     if not fn.exported or not fn.params:
         return None
     first = fn.params[0]

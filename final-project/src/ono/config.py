@@ -703,6 +703,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _service_backend_requires_url(self) -> Self:
+        """Require ``model_service_url`` and a usable ``executor_token`` when backend is remote."""
         if self.model_backend == "service" and not self.model_service_url:
             msg = "model_service_url is required when model_backend == 'service'"
             raise ValueError(msg)
@@ -768,6 +769,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _normalize_log_level(self) -> Self:
+        """Upper-case and validate ``log_level`` against the stdlib's known level names."""
         level = self.log_level.upper()
         if level not in logging.getLevelNamesMapping():
             msg = f"log_level must be a Python logging level name, got {self.log_level!r}"
@@ -777,6 +779,7 @@ class Settings(BaseSettings):
 
     @property
     def is_production(self) -> bool:
+        """True when ``environment`` is set to "production"."""
         return self.environment == "production"
 
     @property
@@ -823,6 +826,7 @@ class _InterceptHandler(logging.Handler):
     """
 
     def emit(self, record: logging.LogRecord) -> None:
+        """Forward a stdlib ``logging`` record into loguru, preserving the true caller frame."""
         try:
             level: str | int = logger.level(record.levelname).name
         except ValueError:

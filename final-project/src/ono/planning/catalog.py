@@ -25,6 +25,8 @@ ArgSelector = int | str | Literal["receiver", "any"]
 
 @dataclass(frozen=True, slots=True)
 class SinkRule:
+    """A dangerous-call pattern: which callees, which argument, which CWE, and how strict."""
+
     cwe: str
     rule: str
     languages: frozenset[str]
@@ -331,11 +333,13 @@ _SAFE_YAML_LOADERS = ("SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader")
 
 
 def _shell_true(call: Expr) -> bool:
+    """``subprocess.run(cmd, shell=True)``-style call: the ``shell`` kwarg is truthy."""
     shell = call.kwarg("shell")
     return shell is not None and shell.text.strip() in ("True", "true", "1")
 
 
 def _unsafe_yaml_loader(call: Expr) -> bool:
+    """``yaml.load(x, Loader=...)`` with no loader, or one that isn't a known safe loader."""
     loader = call.kwarg("Loader")
     if loader is None and len(call.args) >= 2:
         loader = call.args[1]
@@ -360,6 +364,7 @@ def _not_a_list(call: Expr) -> bool:
 
 
 def _string_building_arg(call: Expr) -> bool:
+    """``call``'s first argument is built from parts (f-string, template literal, ``+``...)."""
     return bool(call.args) and is_string_building(call.args[0])
 
 

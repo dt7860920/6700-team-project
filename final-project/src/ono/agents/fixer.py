@@ -28,6 +28,8 @@ _HEADER = re.compile(r"^--- (?:a/)?\S", re.MULTILINE)
 
 @dataclass(slots=True)
 class Patch:
+    """A candidate unified diff submitted by the fixer, with its one-line summary."""
+
     diff: str
     summary: str = ""
 
@@ -67,6 +69,7 @@ def run_fixer(
 def _task_prompt(
     f: Finding, window_text: str, poc: str, max_steps: int, previous: Patch | None, failure: str
 ) -> str:
+    """Build the fixer's task prompt, including the verifier's feedback on a prior attempt."""
     text = (
         "Confirmed finding:\n"
         f"  title: {f.title}\n"
@@ -94,6 +97,7 @@ def _task_prompt(
 
 
 def _accept(call: ToolCall) -> tuple[Patch | None, str]:
+    """Validate a ``submit_patch`` call's diff looks like a real unified diff."""
     diff = str(call.args.get("diff") or call.args.get("patch") or "")
     diff = _unfence(diff).strip("\n")
     if not diff.strip():
@@ -109,6 +113,7 @@ def _accept(call: ToolCall) -> tuple[Patch | None, str]:
 
 
 def _unfence(text: str) -> str:
+    """Strip a surrounding ```diff/```patch code fence, if present."""
     match = _DIFF_FENCE.search(text)
     return match.group(1) if match is not None else text
 

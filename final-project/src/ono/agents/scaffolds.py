@@ -326,6 +326,7 @@ _CWE_HINTS: dict[str, str] = {
 
 
 def _cwe_hint(cwe: str) -> str:
+    """Per-CWE guidance on where the payload must land, if ``cwe`` has one (else "")."""
     return _CWE_HINTS.get(cwe, "")
 
 

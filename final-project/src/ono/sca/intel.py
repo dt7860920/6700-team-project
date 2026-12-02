@@ -103,6 +103,7 @@ class IntelClient:
         transport: Transport | None = None,
         retry_policy: RetryPolicy = FEED_RETRY,
     ) -> None:
+        """Build a client against the given KEV/EPSS URLs, defaulting to the real feeds."""
         self.kev_url = kev_url
         self.epss_api_url = epss_api_url.rstrip("/")
         self.timeout_s = max(1.0, float(timeout_s))
@@ -196,6 +197,7 @@ class IntelClient:
     # -- transport --------------------------------------------------------
 
     def _get(self, url: str) -> Any:
+        """Run the transport with retries, raising :class:`_IntelError` on any failure."""
         try:
             raw = retry_call(
                 lambda: self._transport(url, None, self.timeout_s),
@@ -224,6 +226,7 @@ class _IntelError(Exception):
 
 
 def _is_cve(advisory_id: str) -> bool:
+    """Whether an advisory id is a ``CVE-`` id (KEV/EPSS key on CVEs only)."""
     return advisory_id.upper().startswith("CVE-")
 
 

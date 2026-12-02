@@ -13,6 +13,7 @@ from ono.config import get_settings
 
 
 def main() -> None:
+    """Entry point: run the Executor app under uvicorn with no auto-reload."""
     settings = get_settings()
     uvicorn.run(
         "ono.executor.app:get_app",

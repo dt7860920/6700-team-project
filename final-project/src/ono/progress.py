@@ -42,9 +42,11 @@ class NullProgress:
     """The default sink: discards everything."""
 
     def step(self, message: str) -> None:
+        """Discard ``message``."""
         return None
 
     def stage(self, result: StageResult) -> None:
+        """Discard ``result``."""
         return None
 
 
@@ -52,11 +54,14 @@ class RecordingProgress:
     """A sink that keeps every event - for tests and for ad-hoc scripts."""
 
     def __init__(self) -> None:
+        """Start with empty ``steps`` and ``stages`` lists."""
         self.steps: list[str] = []
         self.stages: list[StageResult] = []
 
     def step(self, message: str) -> None:
+        """Append ``message`` to :attr:`steps`."""
         self.steps.append(message)
 
     def stage(self, result: StageResult) -> None:
+        """Append ``result`` to :attr:`stages`."""
         self.stages.append(result)

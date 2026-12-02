@@ -151,6 +151,7 @@ _parser: _TSParser | None = None
 
 
 def _get_parser() -> _TSParser:
+    """Lazily build and cache the module-level PHP tree-sitter parser."""
     global _parser
     if _parser is None:
         _parser = _TSParser(_TSLanguage(tree_sitter_php.language_php()))
@@ -167,6 +168,7 @@ def parse_php(path: Path, rel: str) -> Module:
 
 
 def lower_php(source: bytes | str, rel: str, *, language: Language = "php") -> Module:
+    """Parse PHP ``source`` and lower it into a :class:`Module` IR; never raises."""
     module = Module(file=rel, language=language)
     if not AVAILABLE:  # pragma: no cover - only without the wheel
         module.parse_error = f"tree-sitter-php unavailable: {_IMPORT_ERROR}"
@@ -196,6 +198,7 @@ def lower_php(source: bytes | str, rel: str, *, language: Language = "php") -> M
 
 
 def _text(node: Node) -> str:
+    """Return ``node``'s source text, whitespace-collapsed and truncated to ``_MAX_TEXT``."""
     raw = node.text
     if raw is None:
         return ""
@@ -203,15 +206,20 @@ def _text(node: Node) -> str:
 
 
 def _line(node: Node) -> int:
+    """1-based source line of ``node``."""
     return node.start_point.row + 1
 
 
 def _unquote(text: str) -> str:
+    """Strip surrounding quote/backtick characters from ``text``."""
     return text.strip().strip("\"'`")
 
 
 class _Lowerer:
+    """Tree-sitter PHP AST -> IR lowering pass; walks one module's parse tree."""
+
     def __init__(self, module: Module, language: Language) -> None:
+        """Initialize per-module lowering state, starting at the module's top-level function."""
         self.module = module
         self.language = language
         self.fn: Function = module.functions[0]
@@ -219,6 +227,7 @@ class _Lowerer:
 
     # -- statements -------------------------------------------------------------------
     def block(self, node: Node, fn: Function) -> None:
+        """Lower ``node``'s children as statements with ``fn`` as the active function."""
         previous = self.fn
         self.fn = fn
         try:
@@ -228,12 +237,14 @@ class _Lowerer:
             self.fn = previous
 
     def walk(self, node: Node) -> None:
+        """Dispatch ``node`` to :meth:`expr` if it's a value expression, else :meth:`stmt`."""
         if node.type in _VALUE_TYPES:
             self.expr(node)
         else:
             self.stmt(node)
 
     def stmt(self, node: Node) -> None:
+        """Lower a single statement node, recursing into its children for unhandled types."""
         t = node.type
         if t in ("php_tag", "php_end_tag", "text", "comment", "namespace_use_declaration"):
             return
@@ -273,10 +284,12 @@ class _Lowerer:
             self.walk(child)
 
     def _echo(self, node: Node) -> None:
+        """Lower an ``echo`` statement to a synthetic ``echo(...)`` call."""
         args = [self.expr(c) for c in node.named_children]
         self._synth_call("echo", args, _line(node), _text(node))
 
     def _foreach(self, node: Node) -> None:
+        """Lower a ``foreach``: assign each target from the iterable, then its body."""
         body = node.child_by_field_name("body")
         parts = [c for c in node.named_children if c is not body]
         if parts:
@@ -295,6 +308,7 @@ class _Lowerer:
     def function(
         self, node: Node, *, hint: str = "", owner: str = "", decorators: tuple[Expr, ...] = ()
     ) -> Function:
+        """Lower a function/method/closure/arrow node into a :class:`Function` and its body."""
         name_node = node.child_by_field_name("name")
         name = _text(name_node) if name_node is not None else hint
         if not name:
@@ -334,6 +348,7 @@ class _Lowerer:
         return fn
 
     def _params(self, node: Node) -> tuple[str, ...]:
+        """Collect parameter variable names from a function's ``formal_parameters``."""
         fp = next((c for c in node.named_children if c.type == "formal_parameters"), None)
         if fp is None:
             return ()
@@ -350,6 +365,7 @@ class _Lowerer:
         return tuple(names)
 
     def class_body(self, node: Node) -> None:
+        """Lower a class/interface/trait/enum body: methods become functions, rest is walked."""
         name_node = node.child_by_field_name("name")
         owner = _text(name_node) if name_node is not None else "<class>"
         bases = self._base_names(node)
@@ -367,6 +383,7 @@ class _Lowerer:
                     self.walk(child)
 
     def _base_names(self, node: Node) -> tuple[str, ...]:
+        """Collect base class / interface names from a class's clauses."""
         names: list[str] = []
         for clause in node.named_children:
             if clause.type in ("base_clause", "class_interface_clause"):
@@ -376,6 +393,7 @@ class _Lowerer:
         return tuple(names)
 
     def _attributes(self, node: Node) -> tuple[Expr, ...]:
+        """Collect a method's PHP 8 ``#[...]`` attributes as call-shaped :class:`Expr`s."""
         out: list[Expr] = []
         for group in node.named_children:
             if group.type != "attribute_list":
@@ -389,6 +407,7 @@ class _Lowerer:
         return tuple(out)
 
     def _attribute_expr(self, node: Node) -> Expr:
+        """Lower one ``#[Attr(...)]`` attribute to a synthetic call :class:`Expr`."""
         name_node = next(
             (c for c in node.named_children if c.type in ("name", "qualified_name")), None
         )
@@ -402,10 +421,12 @@ class _Lowerer:
 
     # -- assignments ------------------------------------------------------------------
     def assign(self, line: int, targets: tuple[str, ...], value: Expr) -> None:
+        """Record an assignment of ``value`` to ``targets`` on the active function, if any."""
         if targets:
             self.fn.assigns.append(Assign(line=line, targets=targets, value=value))
 
     def _targets(self, node: Node) -> tuple[str, ...]:
+        """Resolve an assignment's left-hand side to the variable/member paths it assigns."""
         t = node.type
         if t == "variable_name":
             return (_text(node),)
@@ -431,6 +452,7 @@ class _Lowerer:
 
     # -- expressions ------------------------------------------------------------------
     def expr(self, node: Node, *, register: bool = True, hint: str = "") -> Expr:
+        """Lower an expression node to an :class:`Expr`, dispatching on tree-sitter node type."""
         t = node.type
         line = _line(node)
         if t == "variable_name":
@@ -558,6 +580,7 @@ class _Lowerer:
         return Expr("other", children=children, line=line, text=_text(node))
 
     def _cast(self, node: Node, *, register: bool) -> Expr:
+        """Lower a ``(type) $x`` cast; numeric/bool casts become sanitizers, others pass through."""
         line = _line(node)
         cast_node = next((c for c in node.named_children if c.type == "cast_type"), None)
         inner = _last_value_child(node)
@@ -573,6 +596,7 @@ class _Lowerer:
         return value  # ``(string) $x`` etc.: transparent, taint flows through
 
     def _call(self, node: Node, *, register: bool) -> Expr:
+        """Lower a function/method/static call to a ``call`` :class:`Expr`, registering it."""
         line = _line(node)
         t = node.type
         if t == "function_call_expression":
@@ -604,6 +628,7 @@ class _Lowerer:
         return call
 
     def _new(self, node: Node, *, register: bool) -> Expr:
+        """Lower an ``object_creation_expression`` (``new``) to a ``new`` :class:`Expr`."""
         line = _line(node)
         callee_node = next(
             (
@@ -627,6 +652,7 @@ class _Lowerer:
         return call
 
     def _args(self, node: Node | None) -> tuple[list[Expr], tuple[tuple[str, Expr], ...]]:
+        """Lower a call's ``arguments`` to positional args plus any named (``k: v``) kwargs."""
         if node is None:
             return [], ()
         args: list[Expr] = []
@@ -646,6 +672,7 @@ class _Lowerer:
         return args, tuple(kwargs)
 
     def _array(self, node: Node, *, register: bool) -> Expr:
+        """Lower an array literal to a ``collection`` :class:`Expr` of its values."""
         line = _line(node)
         values: list[Expr] = []
         for element in node.named_children:
@@ -657,6 +684,7 @@ class _Lowerer:
         return Expr("collection", children=tuple(values), line=line, text=_text(node))
 
     def _binop(self, node: Node, *, register: bool) -> Expr:
+        """Lower a binary expression, mapping PHP's ``.`` string-concat operator to ``+``."""
         op_node = node.child_by_field_name("operator")
         op = _text(op_node) if op_node is not None else "op"
         op = {".": "+", ".=": "+="}.get(op, op)  # PHP string concat -> treated as +
@@ -666,6 +694,7 @@ class _Lowerer:
         return Expr("binop", name=op, children=children, line=_line(node), text=_text(node))
 
     def _augmented(self, node: Node, *, register: bool) -> Expr:
+        """Lower a ``+=``-style augmented assignment, also recording the resulting assign."""
         op_node = node.child_by_field_name("operator")
         op = _text(op_node) if op_node is not None else "op"
         op = {".": "+", ".=": "+="}.get(op, op)
@@ -677,6 +706,7 @@ class _Lowerer:
         return result
 
     def _assignment(self, node: Node, *, register: bool, hint: str) -> Expr:
+        """Lower an assignment/reference-assignment expression, recording the resulting Assign."""
         named = node.named_children
         if len(named) < 2:
             return Expr("other", line=_line(node))
@@ -695,6 +725,7 @@ class _Lowerer:
 
     # -- entry points -----------------------------------------------------------------
     def finish(self) -> None:
+        """Finalize the module: mark route registrations, then entry-point remaining functions."""
         self.mark_registrations()
         for fn in self.module.functions:
             if fn.is_module or fn.entry is not None:
@@ -702,11 +733,13 @@ class _Lowerer:
             fn.entry = self._attribute_entry(fn) or self._request_param_entry(fn)
 
     def mark_registrations(self) -> None:
+        """Scan every function's calls for route registrations and mark their handlers' entries."""
         for fn in list(self.module.functions):
             for call in fn.calls:
                 self._registration(call)
 
     def _registration(self, call: Expr) -> None:
+        """If ``call`` is a recognized route-registration call, mark its handler's entry point."""
         if call.kind != "call" or not call.args:
             return
         path = chain(call)
@@ -731,6 +764,7 @@ class _Lowerer:
                     )
 
     def _attribute_entry(self, fn: Function) -> EntryPoint | None:
+        """Build a route :class:`EntryPoint` from ``fn``'s ``#[Route]``/HTTP-verb attributes."""
         for dec in fn.decorators:
             last = last_segment(chain(dec)).lower()
             if last in HTTP_VERBS or last in ("route", "all"):
@@ -742,6 +776,7 @@ class _Lowerer:
         return None
 
     def _request_param_entry(self, fn: Function) -> EntryPoint | None:
+        """Build a ``request-param`` :class:`EntryPoint` if a param is request-named."""
         if not any(p in PHP_REQUEST_PARAM_NAMES for p in fn.params):
             return None
         request = next(p for p in fn.params if p in PHP_REQUEST_PARAM_NAMES)
@@ -754,6 +789,7 @@ class _Lowerer:
 
 
 def _last_value_child(node: Node) -> Node | None:
+    """Return the last child of ``node`` that is a value-expression type, if any."""
     for child in reversed(node.named_children):
         if child.type in _VALUE_TYPES:
             return child
@@ -775,6 +811,7 @@ def _handler_ref_name(arg: Expr) -> str:
 
 
 def _methods_kwarg(dec: Expr) -> str:
+    """Resolve a route attribute's ``methods: [...]`` keyword argument to an HTTP-verb string."""
     methods = dec.kwarg("methods")
     if methods is None:
         return "ANY"
@@ -783,6 +820,7 @@ def _methods_kwarg(dec: Expr) -> str:
 
 
 def _request_entry(fn: Function, kind: str, detail: str, *, taint_data: bool) -> EntryPoint:
+    """Build an :class:`EntryPoint` for ``fn``, splitting its params into request vs. data."""
     request = tuple(p for p in fn.params if p in PHP_REQUEST_PARAM_NAMES)
     data = (
         tuple(

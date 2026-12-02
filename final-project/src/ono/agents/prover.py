@@ -36,6 +36,8 @@ _PAYLOAD_ASSIGN = re.compile(r"ONO_PAYLOAD['\"]?\]?\s*=(?!=)")
 
 @dataclass(slots=True)
 class Poc:
+    """A candidate read-only proof-of-concept script submitted by the prover."""
+
     code: str
     how: str = ""
 
@@ -92,6 +94,7 @@ def _task_prompt(
     memory_hint: str = "",
     environment_note: str = "",
 ) -> str:
+    """Build the prover's task prompt: finding, trace, scaffold, memory hint, and prior failure."""
     trace = "\n".join(f"  {t.file}:{t.line}  {t.symbol}  ({t.note})" for t in f.trace) or "  -"
     text = (
         "Confirmed finding:\n"
@@ -121,6 +124,7 @@ def _task_prompt(
 
 
 def _accept(call: ToolCall, *, is_js: bool) -> tuple[Poc | None, str]:
+    """Validate a ``submit_poc`` call: reads the payload, doesn't reassign it, right language."""
     code = str(call.args.get("code") or call.args.get("script") or "").strip("\n")
     if not code.strip():
         return None, 'the "code" field must contain the complete script'

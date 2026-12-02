@@ -129,6 +129,7 @@ def _balanced_objects(text: str, *, limit: int) -> list[str]:
 
 
 def _loads(blob: str) -> dict[str, Any] | None:
+    """Parse ``blob`` as a JSON object, repairing minor damage before giving up."""
     try:
         data = json.loads(blob)
     except ValueError:
@@ -143,6 +144,7 @@ _TRAILING_COMMA = re.compile(r",\s*([}\]])")
 
 
 def _repair(blob: str) -> str:
+    """Strip trailing commas before ``}``/``]``, the most common malformed-JSON damage."""
     return _TRAILING_COMMA.sub(r"\1", blob)
 
 
@@ -152,6 +154,7 @@ def _repair(blob: str) -> str:
 
 
 def _action_from(data: dict[str, Any]) -> ToolCall | None:
+    """Recognize any of the known JSON action shapes in ``data``; ``None`` if none match."""
     # {"tool": "x", "args": {...}} and its common misspellings
     name = _first_str(data, _TOOL_KEYS)
     if name and (_normalize(name) in KNOWN_TOOLS or not _looks_like_verdict(data)):
@@ -246,6 +249,7 @@ _ALIASES = {
 
 
 def _normalize(name: str) -> str:
+    """Lowercase a tool name, strip a ``functions.``/``tools.``/``tool.`` prefix, and dealias."""
     key = name.strip().lower().replace("-", "_")
     for prefix in ("functions.", "tools.", "tool."):
         key = key.removeprefix(prefix)
@@ -253,6 +257,7 @@ def _normalize(name: str) -> str:
 
 
 def _first_str(data: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    """Return the first non-empty string (or ``{"name": ...}`` dict's name) among ``keys``."""
     for key in keys:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
@@ -265,6 +270,7 @@ def _first_str(data: dict[str, Any], keys: tuple[str, ...]) -> str | None:
 
 
 def _first_dict(data: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any] | None:
+    """Return the first dict (parsing a JSON string value) among ``keys``, or from ``function``."""
     for key in keys:
         value = data.get(key)
         if isinstance(value, dict):

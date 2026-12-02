@@ -20,10 +20,12 @@ from ono.benchmark.score import load_ground_truth, score_sweep
 
 
 def _pct(numerator: int, denominator: int) -> str:
+    """Render ``numerator/denominator`` as a rounded percentage, or "n/a" if empty."""
     return f"{(100 * numerator / denominator):.0f}%" if denominator else "n/a"
 
 
 def _render_card(card: Scorecard, *, verbose: bool) -> str:
+    """Render one repo's scorecard line (and, if ``verbose``, each expected vuln's outcome)."""
     if card.note and not card.expected_total:
         return f"  {card.key:16} {card.findings_total:3} findings  ({card.note})"
     head = (
@@ -43,6 +45,7 @@ def _render_card(card: Scorecard, *, verbose: bool) -> str:
 
 
 def render(score: AggregateScore, *, verbose: bool) -> str:
+    """Render the full benchmark report: every repo's scorecard plus the totals."""
     lines = ["ONO benchmark scorecard", "=" * 60]
     for card in score.cards:
         lines.append(_render_card(card, verbose=verbose))
@@ -58,6 +61,7 @@ def render(score: AggregateScore, *, verbose: bool) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point: score ``--results`` against the ground truth and print the report."""
     parser = argparse.ArgumentParser(prog="ono.benchmark", description=__doc__)
     parser.add_argument("--results", required=True, help="JSON: {repo_key: [findings...]}")
     parser.add_argument("--ground-truth", default=None, help="override the shipped ground truth")

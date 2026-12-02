@@ -61,6 +61,8 @@ def signature_for(cwe: str, sink_kind: str) -> str:
 
 @dataclass(slots=True)
 class MemoryEntry:
+    """One stored signature's best verifier-passed PoC, plan hint, and reuse counters."""
+
     signature: str
     cwe: str
     sink_kind: str
@@ -75,6 +77,7 @@ class KnowledgeMemory:
     """A durable, signature-keyed store of verifier-passed solutions. Thread-safe."""
 
     def __init__(self, path: Path | str = ":memory:") -> None:
+        """Open (and create if needed) the SQLite store at ``path``."""
         self.path = str(path)
         self._lock = threading.Lock()
         if self.path != ":memory:":
@@ -86,6 +89,7 @@ class KnowledgeMemory:
             self._conn.executescript(_SCHEMA)
 
     def close(self) -> None:
+        """Close the underlying SQLite connection."""
         with self._lock:
             self._conn.close()
 
@@ -139,6 +143,7 @@ class KnowledgeMemory:
 
     # -- reading ----------------------------------------------------------------------
     def get(self, signature: str) -> MemoryEntry | None:
+        """The stored entry for this exact signature, if any."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM knowledge WHERE signature = ?", (signature,)
@@ -146,6 +151,7 @@ class KnowledgeMemory:
         return _entry(row) if row is not None else None
 
     def all(self) -> list[MemoryEntry]:
+        """Every stored entry, best (most successes, most recent) first."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT * FROM knowledge ORDER BY successes DESC, updated_at DESC"
@@ -188,6 +194,7 @@ class KnowledgeMemory:
 
     # -- metrics ----------------------------------------------------------------------
     def stats(self) -> dict[str, int]:
+        """Aggregate counts across all entries: ``entries``, ``successes``, ``reuses``."""
         with self._lock:
             row = self._conn.execute(
                 "SELECT COUNT(*) AS n, COALESCE(SUM(successes), 0) AS s, "
@@ -197,6 +204,7 @@ class KnowledgeMemory:
 
 
 def _entry(row: sqlite3.Row) -> MemoryEntry:
+    """Build a ``MemoryEntry`` from a ``knowledge`` table row."""
     return MemoryEntry(
         signature=row["signature"],
         cwe=row["cwe"],

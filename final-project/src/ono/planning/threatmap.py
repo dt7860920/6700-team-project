@@ -93,11 +93,13 @@ class Link:
 
     @property
     def entry_label(self) -> str:
+        """The entry's label, or a fallback naming the function for a global-input read."""
         if self.entry is not None:
             return self.entry.label
         return f"input read in {self.sink.function.label}"
 
     def render(self) -> str:
+        """Format as ``[tier] entry => sink | hop -> hop -> ...``."""
         path = " -> ".join(f"{h.file}:{h.line} {h.symbol}" for h in self.hops)
         sink = f"{self.sink.cwe} {self.sink.file}:{self.sink.line}"
         return f"[{self.tier}] {self.entry_label} => {sink} | {path}"
@@ -125,9 +127,11 @@ class ThreatMap:
 
     @property
     def reachable(self) -> list[SinkHit]:
+        """Sinks tiered ``direct`` or ``one-hop`` (an entry point actually reaches them)."""
         return [s for s in self.sinks if self.tiers.get(s.key) in ("direct", "one-hop")]
 
     def summary(self) -> str:
+        """One-line human summary of entry points, sinks, reachability and queue composition."""
         direct = sum(1 for link in self.links if link.tier == "direct")
         one_hop = len(self.links) - direct
         langs = (
@@ -168,6 +172,7 @@ class ThreatMap:
 
 
 def _iter_sources(root: Path) -> Iterable[Path]:
+    """Yield source files under ``root``, skipping vendor/build dirs, minified and ``.d.ts``."""
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
@@ -187,6 +192,7 @@ def _iter_sources(root: Path) -> Iterable[Path]:
 
 
 def parse_tree(root: Path, *, deadline_s: float, notes: list[str]) -> list[Module]:
+    """Parse every source file under ``root`` into a ``Module``, honoring size/count/time limits."""
     modules: list[Module] = []
     started = time.monotonic()
     for index, path in enumerate(_iter_sources(root)):
@@ -231,6 +237,7 @@ def parse_tree(root: Path, *, deadline_s: float, notes: list[str]) -> list[Modul
 
 
 def _apply_handler_refs(modules: list[Module]) -> None:
+    """Resolve each module's ``handler_refs`` to functions and set their ``fn.entry``."""
     by_name: dict[str, list[Function]] = {}
     by_owner: dict[str, list[Function]] = {}
     for module in modules:
@@ -257,6 +264,7 @@ def _apply_handler_refs(modules: list[Module]) -> None:
 
 
 def _ref_entry(fn: Function, kind: str, detail: str) -> EntryPoint:
+    """Build an ``EntryPoint`` for ``fn``, reached via a handler ref (per-language param split)."""
     if fn.language == "python":
         request = tuple(p for p in fn.params if p in PY_REQUEST_PARAM_NAMES)
         data = tuple(
@@ -296,6 +304,7 @@ class _Callers:
     """Index: function name -> (caller context, call expression) for every call in the tree."""
 
     def __init__(self, contexts: Iterable[FunctionTaint]) -> None:
+        """Index every call across ``contexts`` by the name of the function it invokes."""
         self.by_name: dict[str, list[tuple[FunctionTaint, Expr]]] = {}
         for ctx in contexts:
             for call in ctx.fn.calls:
@@ -304,6 +313,7 @@ class _Callers:
                     self.by_name.setdefault(name, []).append((ctx, call))
 
     def resolve(self, hit: SinkHit, owners: dict[str, list[Function]]) -> Link | None:
+        """Find a caller that passes attacker data into ``hit``'s tainted parameter, one hop up."""
         for param_ev in hit.params:
             fns = owners.get(param_ev.param_fn, [])
             for fn in fns:
@@ -486,6 +496,7 @@ def threat_map(
 def _resolve(
     hit: SinkHit, callers: _Callers, owners: dict[str, list[Function]]
 ) -> tuple[str | None, Link | None]:
+    """Tier one ``SinkHit``: direct source, one-hop via ``callers``, or param/dynamic (gated)."""
     best = hit.best
     if best is not None and best.kind in ("source", "entry-param"):
         hops = (*best.hops, Hop(hit.file, hit.line, hit.excerpt[:80], f"sink ({hit.cwe})"))
@@ -503,6 +514,7 @@ def _resolve(
 def _tier_for_unmapped(
     c: Candidate, by_module: dict[str, Module], contexts: list[FunctionTaint]
 ) -> str:
+    """Tier a SAST candidate the threat map didn't hit directly: ``in-entry`` or ``unmapped``."""
     module = by_module.get(c.file)
     if module is None:
         return "unmapped"
@@ -518,6 +530,7 @@ def _tier_for_unmapped(
 
 
 def _enrich(c: Candidate, tier: str, link: Link | None, hit: SinkHit | None) -> Candidate:
+    """Copy ``c`` with ``reach``/``entry``/``source``/``path`` filled in from the tier and link."""
     entry = ""
     source = ""
     path: tuple[str, ...] = ()

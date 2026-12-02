@@ -15,14 +15,17 @@ import time
 
 
 def _b64encode(value: bytes) -> str:
+    """URL-safe base64, unpadded."""
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
 def _b64decode(value: str) -> bytes:
+    """Inverse of :func:`_b64encode`: restore padding, then decode."""
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
 def sign_session(login: str, secret: str, *, now: int | None = None) -> str:
+    """Produce a signed, 12-hour session token for ``login`` (carries no GitHub token)."""
     payload = json.dumps(
         {"login": login, "exp": (now or int(time.time())) + 12 * 60 * 60},
         separators=(",", ":"),
@@ -33,6 +36,7 @@ def sign_session(login: str, secret: str, *, now: int | None = None) -> str:
 
 
 def verify_session(token: str | None, secret: str, *, now: int | None = None) -> str | None:
+    """Check ``token``'s signature and expiry; return its login, or ``None`` if invalid."""
     if not token:
         return None
     try:

@@ -41,6 +41,7 @@ _TAIL = 600
 
 
 def _oracle_source() -> str:
+    """The ``oracle_hooks.js`` in-jail script's source text, to ship into the jail unchanged."""
     return resources.files("ono.verifier").joinpath("oracle_hooks.js").read_text(encoding="utf-8")
 
 
@@ -56,6 +57,7 @@ def stage_command_js(poc_code: str) -> str:
 
 
 def oracle_command_js(finding: Finding, canary: str, *, timeout_s: float = 0.0) -> str:
+    """The ``node`` command that runs the staged oracle against ``finding`` with ``canary``."""
     config = {
         "cwe": finding.cwe,
         "sink_file": finding.file,
@@ -79,6 +81,7 @@ class JsSinkOracle:
     """Runs JS/TS PoCs for one finding inside one jail. Same contract as ``SinkOracle``."""
 
     def __init__(self, sandbox: SandboxExecutor, *, timeout_s: float) -> None:
+        """Bind the oracle to ``sandbox``, running each PoC under ``timeout_s`` seconds."""
         self.sandbox = sandbox
         self.timeout_s = timeout_s
         self.runs = 0
@@ -115,6 +118,7 @@ class JsSinkOracle:
         return result
 
     def cleanup(self) -> None:
+        """Remove the staged ``.ono/`` oracle/PoC directory from the sandbox."""
         self.sandbox.run(f"rm -rf {ORACLE_DIR}", timeout_s=10.0)
 
 
@@ -134,6 +138,7 @@ def _parse(run: RunResult) -> OracleResult:
 
 
 def _log(finding: Finding, result: OracleResult, run: RunResult) -> None:
+    """Log one line summarizing this run's verdict, exit code, duration and hit count."""
     log.info(
         "oracle_js[%s]: %s (exit %s, %.0f ms, %d hit(s))",
         finding.location,

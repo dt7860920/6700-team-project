@@ -62,26 +62,34 @@ class _StoreProgress:
     """A :class:`~ono.progress.ProgressSink` that writes into the live scan record."""
 
     def __init__(self, store: ScanStore, scan_id: str) -> None:
+        """Target updates at the scan record identified by ``scan_id`` in ``store``."""
         self._store = store
         self._scan_id = scan_id
 
     def step(self, message: str) -> None:
+        """Set the record's ``progress`` line and append the event (capped at ``MAX_EVENTS``)."""
         event = ProgressEvent(at=utcnow(), message=message)
 
         def change(scan: Scan) -> Scan:
+            """Apply the new progress message and trimmed event log to ``scan``."""
             events = [*scan.events, event][-MAX_EVENTS:]
             return scan.model_copy(update={"progress": message, "events": events})
 
         self._store.update_scan(self._scan_id, change)
 
     def stage(self, result: StageResult) -> None:
+        """Append a completed pipeline stage's result to the record."""
+
         def change(scan: Scan) -> Scan:
+            """Append ``result`` to ``scan``'s pipeline list."""
             return scan.model_copy(update={"pipeline": [*scan.pipeline, result]})
 
         self._store.update_scan(self._scan_id, change)
 
 
 class ScanService:
+    """Resolves scan sources, runs the analysis pipeline, and persists/serves results."""
+
     def __init__(
         self,
         settings: Settings,
@@ -90,6 +98,7 @@ class ScanService:
         store: ScanStore,
         metrics: Metrics | None = None,
     ) -> None:
+        """Wire up the target registry, analyzer backend, store, and the scan worker pool."""
         self.settings = settings
         self.registry = registry
         self.analyzer = analyzer
@@ -120,11 +129,13 @@ class ScanService:
 
     @property
     def active_scans(self) -> int:
+        """Count of scans currently running on a worker thread."""
         with self._lock:
             return len(self._running)
 
     @property
     def queued_scans(self) -> int:
+        """Count of scans admitted but waiting for a free worker."""
         with self._lock:
             return len(self._queued)
 
@@ -204,6 +215,7 @@ class ScanService:
         return check_public_github_repo(repo_url, max_clone_mb=self.settings.max_clone_mb)
 
     def _resolve_target(self, request: ScanRequest) -> Target:
+        """Resolve the request to a ``Target``: allowlisted ``target_id`` or checked repo URL."""
         if request.repo_url is not None:
             if self.analyzer.backend != "service":
                 raise SourceCheckError(
@@ -236,6 +248,7 @@ class ScanService:
         return scan
 
     def get_findings(self, scan_id: str, *, owner: str | None = None) -> list[Finding] | None:
+        """Findings for a scan, or ``None`` if the scan is unknown or not owned by ``owner``."""
         if owner is not None:
             scan = self.store.get_scan(scan_id)
             if scan is None or scan.owner != owner:
@@ -243,6 +256,7 @@ class ScanService:
         return self.store.get_findings(scan_id)
 
     def get_finding(self, finding_id: str, *, owner: str | None = None) -> Finding | None:
+        """One finding by id, or ``None`` if unknown or its scan is not owned by ``owner``."""
         finding = self.store.get_finding(finding_id)
         if finding is None:
             return None
@@ -260,6 +274,7 @@ class ScanService:
         return self.store.list_scans(limit=limit, offset=offset, owner=owner)
 
     def count_scans(self, owner: str | None = None) -> int:
+        """Total scan count, scoped to ``owner`` when given."""
         return self.store.count_scans(owner=owner)
 
     def readiness(self) -> ReadyResponse:
@@ -288,6 +303,7 @@ class ScanService:
 
     @staticmethod
     def _probe(name: str, health: Callable[[], object]) -> ReadinessCheck:
+        """Call ``health()``; turn any exception into a failed (not raised) check."""
         try:
             health()
         except Exception as exc:
@@ -308,6 +324,7 @@ class ScanService:
 
     # -- Internals ----------------------------------------------------------------
     def _create_record(self, target: Target, *, status: ScanStatus, owner: str = "") -> Scan:
+        """Build and persist a new ``Scan`` record for ``target``; returns it."""
         queued = status == "queued"
         scan = Scan(
             scan_id=f"scn_{uuid.uuid4().hex[:12]}",
@@ -332,6 +349,7 @@ class ScanService:
     def _worker(
         self, scan_id: str, target: Target, request: ScanRequest, request_id: str = "-"
     ) -> None:
+        """Thread-pool entry point: move the scan from queued to running, execute, clean up."""
         # Carry the originating request id into this worker thread so every log line emitted
         # while the scan runs shares that id (contextvars do not cross the thread-pool boundary
         # on their own). Observability gap #7.
@@ -419,6 +437,7 @@ class ScanService:
         pipeline: list[StageResult] | None = None,
         sca: ScaReport | None = None,
     ) -> Scan:
+        """Mark the record done/failed, store findings/pipeline/sca, and update metrics."""
         findings = findings or []
         completed_at: datetime = utcnow()
         by_rung: dict[int, int] = {}
@@ -426,6 +445,7 @@ class ScanService:
             by_rung[f.rung] = by_rung.get(f.rung, 0) + 1
 
         def change(scan: Scan) -> Scan:
+            """Apply the final status, counts, and optional pipeline/sca to ``scan``."""
             update: dict[str, object] = {
                 "status": status,
                 "completed_at": completed_at,

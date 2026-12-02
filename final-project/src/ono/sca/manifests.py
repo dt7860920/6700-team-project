@@ -40,6 +40,8 @@ Triple = tuple[str, str, str]
 
 @dataclass(frozen=True)
 class ParsedDep:
+    """One concrete dependency found in a manifest, with the manifest's relative path."""
+
     ecosystem: str
     name: str
     version: str
@@ -47,6 +49,7 @@ class ParsedDep:
 
     @property
     def triple(self) -> Triple:
+        """The ``(ecosystem, name, version)`` triple, without the manifest path."""
         return (self.ecosystem, self.name, self.version)
 
 
@@ -86,6 +89,7 @@ class ManifestType:
 
 
 def _basenames(*names: str) -> Callable[[str], bool]:
+    """Build a ``matches`` predicate for an exact, case-insensitive set of file names."""
     lowered = {n.lower() for n in names}
     return lambda name: name.lower() in lowered
 
@@ -133,6 +137,7 @@ def parse_requirements_txt(text: str) -> list[tuple[str, str]]:
 
 
 def parse_pipfile_lock(text: str) -> list[tuple[str, str]]:
+    """``default``/``develop`` packages of a ``Pipfile.lock`` pinned with ``==``."""
     data = _json(text)
     if not isinstance(data, dict):
         return []
@@ -149,6 +154,7 @@ def parse_pipfile_lock(text: str) -> list[tuple[str, str]]:
 
 
 def parse_poetry_lock(text: str) -> list[tuple[str, str]]:
+    """``[[package]]`` entries of a ``poetry.lock``."""
     return _toml_packages(text, name_key="name", version_key="version")
 
 
@@ -179,6 +185,7 @@ def parse_package_lock(text: str) -> list[tuple[str, str]]:
 
 
 def _walk_npm_v1(deps: dict[str, object], out: list[tuple[str, str]]) -> None:
+    """Recurse the nested v1 ``package-lock.json`` ``dependencies`` tree, appending to ``out``."""
     for name, spec in deps.items():
         if not isinstance(spec, dict):
             continue
@@ -246,6 +253,7 @@ _GEM_SPEC = re.compile(r"^ {4}([A-Za-z0-9._-]+) \(([0-9][^()]*)\)\s*$")
 
 
 def parse_gemfile_lock(text: str) -> list[tuple[str, str]]:
+    """Top-level gem specs (``    name (version)``) of the ``specs:`` block in a Gemfile.lock."""
     out: list[tuple[str, str]] = []
     in_specs = False
     for raw in text.splitlines():
@@ -292,6 +300,7 @@ def parse_pom_xml(text: str) -> list[tuple[str, str]]:
 
 
 def parse_cargo_lock(text: str) -> list[tuple[str, str]]:
+    """``[[package]]`` entries of a ``Cargo.lock``."""
     return _toml_packages(text, name_key="name", version_key="version")
 
 
@@ -341,6 +350,7 @@ def parse_packages_config(text: str) -> list[tuple[str, str]]:
 
 
 def parse_composer_lock(text: str) -> list[tuple[str, str]]:
+    """``packages``/``packages-dev`` entries of a ``composer.lock``."""
     data = _json(text)
     if not isinstance(data, dict):
         return []
@@ -391,6 +401,7 @@ _LOCKFILE_SHADOWS = {"package.json": ("package-lock.json", "npm-shrinkwrap.json"
 
 
 def _manifest_for(name: str) -> ManifestType | None:
+    """The first :data:`REGISTRY` entry whose ``matches`` accepts this file name, if any."""
     for types in REGISTRY.values():
         for manifest_type in types:
             if manifest_type.matches(name):
@@ -441,6 +452,7 @@ def collect_dependencies(workspace: Path) -> list[ParsedDep]:
 
 
 def _shadowed(file_name: str, present: set[str]) -> bool:
+    """Whether a lockfile in ``present`` supersedes this loose manifest (``_LOCKFILE_SHADOWS``)."""
     shadows = _LOCKFILE_SHADOWS.get(file_name.lower())
     return bool(shadows and any(lock in present for lock in shadows))
 
@@ -453,6 +465,7 @@ def _walk(workspace: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
 
 
 def _read(path: Path) -> str | None:
+    """Read ``path`` as UTF-8 (lossy), or ``None`` if it is unreadable or too large."""
     try:
         if path.stat().st_size > _MAX_FILE_BYTES:
             return None
@@ -467,6 +480,7 @@ def _read(path: Path) -> str | None:
 
 
 def _json(text: str) -> object:
+    """Parse ``text`` as JSON, or ``None`` on any malformed input."""
     try:
         return json.loads(text)
     except (ValueError, TypeError):
@@ -494,6 +508,7 @@ def _toml_packages(text: str, *, name_key: str, version_key: str) -> list[tuple[
 
 
 def _xml(text: str) -> ElementTree.Element | None:
+    """Parse ``text`` as XML, or ``None`` on any malformed input."""
     try:
         return ElementTree.fromstring(text)
     except ElementTree.ParseError:

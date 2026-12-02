@@ -127,6 +127,7 @@ class GitHubOAuth:
     transport: httpx.BaseTransport | None = None
 
     def authorize_url(self, state: str) -> str:
+        """The ``github.com/login/oauth/authorize`` URL to redirect the browser to."""
         query = urlencode(
             {
                 "client_id": self.client_id,
@@ -239,6 +240,7 @@ class RateLimiter:
         clock: Callable[[], float] = time.monotonic,
         max_tracked: int = 10_000,
     ) -> None:
+        """Build an empty limiter; raises :class:`ValueError` on invalid rate parameters."""
         if max_requests < 0 or window_s <= 0:
             msg = "rate limiter needs max_requests >= 0 and window_s > 0"
             raise ValueError(msg)
@@ -251,6 +253,7 @@ class RateLimiter:
 
     @property
     def enabled(self) -> bool:
+        """Whether this limiter actually throttles (``False`` when ``max_requests`` is 0)."""
         return self.max_requests > 0
 
     def check(self, key: str) -> float:
@@ -273,6 +276,7 @@ class RateLimiter:
             return wait
 
     def _prune(self, now: float) -> None:
+        """Drop fully-refilled buckets, then the oldest ones, to keep ``_buckets`` bounded."""
         stale = [k for k, (_, updated) in self._buckets.items() if now - updated >= self.window_s]
         for k in stale:
             del self._buckets[k]
@@ -312,6 +316,7 @@ class Principal:
 
     @property
     def label(self) -> str:
+        """Human-readable identity for logging, e.g. ``session:alice`` or ``anonymous``."""
         return f"{self.kind}:{self.login}" if self.login else self.kind
 
 
@@ -322,6 +327,7 @@ _bearer = HTTPBearer(
 
 
 def _settings(request: Request) -> Settings:
+    """Fetch the app-wide :class:`Settings` stashed on ``app.state``."""
     settings: Settings = request.app.state.settings
     return settings
 
@@ -461,6 +467,8 @@ OwnerDep = Annotated[str, Depends(owner_for)]
 
 
 class AuthMeResponse(BaseModel):
+    """Body of ``GET /auth/me``: the signed-in GitHub login."""
+
     login: str
 
 
@@ -468,6 +476,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 def _oauth_or_503(request: Request) -> tuple[Settings, GitHubOAuth]:
+    """Settings and OAuth client for this app, or 503 if GitHub sign-in is not configured."""
     settings = _settings(request)
     oauth: GitHubOAuth | None = request.app.state.oauth
     if oauth is None or settings.auth_session_secret is None:
@@ -480,6 +489,7 @@ def _oauth_or_503(request: Request) -> tuple[Settings, GitHubOAuth]:
 
 
 def _set_flow_cookie(response: Response, key: str, value: str, *, secure: bool) -> None:
+    """Set a short-lived, ``/auth/github``-scoped, HttpOnly cookie for the OAuth flow."""
     response.set_cookie(
         key,
         value,
@@ -492,6 +502,7 @@ def _set_flow_cookie(response: Response, key: str, value: str, *, secure: bool) 
 
 
 def _clear_flow_cookies(response: Response, *, secure: bool) -> None:
+    """Delete the OAuth state and next-path cookies once the flow has finished or failed."""
     for key in (STATE_COOKIE, NEXT_COOKIE):
         response.delete_cookie(
             key, path=AUTH_COOKIE_PATH, secure=secure, httponly=True, samesite="lax"
@@ -499,6 +510,7 @@ def _clear_flow_cookies(response: Response, *, secure: bool) -> None:
 
 
 def _flow_error(detail: str, *, status_code: int, secure: bool) -> JSONResponse:
+    """An error JSON response for the OAuth flow that also clears its in-progress cookies."""
     response = JSONResponse(
         status_code=status_code,
         content=ErrorResponse(detail=detail).model_dump(),
@@ -522,6 +534,7 @@ async def github_login(
         Query(alias="next", max_length=2048, description="Same-origin path to return to."),
     ] = None,
 ) -> RedirectResponse:
+    """``GET /auth/github/login``: mint OAuth state, stash ``next``, redirect to GitHub."""
     settings, oauth = _oauth_or_503(request)
     state = secrets.token_urlsafe(32)
     response = RedirectResponse(
@@ -552,6 +565,7 @@ async def github_callback(
     state: Annotated[str | None, Query(max_length=256)] = None,
     error: Annotated[str | None, Query(max_length=128)] = None,
 ) -> Response:
+    """``GET /auth/github/callback``: verify state, exchange ``code``, set the session cookie."""
     settings, oauth = _oauth_or_503(request)
     secure = settings.cookie_secure
 
@@ -608,6 +622,7 @@ async def github_callback(
     responses={401: {"model": ErrorResponse, "description": "no valid session"}},
 )
 async def me(request: Request) -> AuthMeResponse:
+    """``GET /auth/me``: the signed-in login, or 401 if there is no valid session."""
     login = current_login(request)
     if login is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "not signed in")
@@ -616,6 +631,7 @@ async def me(request: Request) -> AuthMeResponse:
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Clear the session")
 async def logout(request: Request) -> Response:
+    """``POST /auth/logout``: clear the session cookie and answer 204."""
     settings = _settings(request)
     response = Response(status_code=status.HTTP_204_NO_CONTENT, headers=_NO_STORE)
     response.delete_cookie(

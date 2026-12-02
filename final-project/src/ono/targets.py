@@ -48,6 +48,7 @@ class UnauthorizedTargetError(LookupError):
     """Raised when a ``target_id`` is not in the allowlist."""
 
     def __init__(self, target_id: str) -> None:
+        """Record the rejected ``target_id`` and build the error message."""
         super().__init__(f"target_id {target_id!r} is not an authorized target")
         self.target_id = target_id
 
@@ -56,16 +57,20 @@ class TargetRegistry(Mapping[str, Target]):
     """Read-only mapping ``target_id -> Target`` backed by the YAML allowlist."""
 
     def __init__(self, targets: Mapping[str, Target]) -> None:
+        """Wrap an already-validated ``target_id -> Target`` mapping."""
         self._targets: dict[str, Target] = dict(targets)
 
     # -- Mapping protocol -------------------------------------------------
     def __getitem__(self, target_id: str) -> Target:
+        """The target for ``target_id``; raises ``KeyError`` if unregistered."""
         return self._targets[target_id]
 
     def __iter__(self) -> Iterator[str]:
+        """Iterate over registered target ids."""
         return iter(self._targets)
 
     def __len__(self) -> int:
+        """Number of registered targets."""
         return len(self._targets)
 
     # -- Domain helpers ---------------------------------------------------
@@ -81,6 +86,7 @@ class TargetRegistry(Mapping[str, Target]):
             raise UnauthorizedTargetError(target_id) from None
 
     def all(self) -> list[Target]:
+        """Every registered target, as exposed by ``GET /targets``."""
         return list(self._targets.values())
 
     # -- Construction -----------------------------------------------------

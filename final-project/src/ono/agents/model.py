@@ -74,6 +74,7 @@ class _TransientModelError(ModelError):
     """
 
     def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        """Record the server's requested retry wait, if any, alongside the error message."""
         super().__init__(message)
         self.retry_after = retry_after
 
@@ -112,9 +113,11 @@ class CallBudget:
 
     @property
     def remaining(self) -> int:
+        """Calls left before :meth:`take` raises."""
         return max(0, self.limit - self.used)
 
     def take(self) -> None:
+        """Consume one call from the budget; raises :class:`BudgetExhaustedError` once spent."""
         if self.used >= self.limit:
             msg = f"model-call budget exhausted ({self.used}/{self.limit})"
             raise BudgetExhaustedError(msg)
@@ -125,7 +128,9 @@ class ChatModel(Protocol):
     """What the agents need from a model. Tests substitute a scripted fake."""
 
     @property
-    def protocol(self) -> AgentToolProtocol: ...
+    def protocol(self) -> AgentToolProtocol:
+        """``native`` or ``text`` once decided; ``auto`` until the first tool-bearing call."""
+        ...
 
     def chat(
         self,
@@ -134,7 +139,9 @@ class ChatModel(Protocol):
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.0,
         budget: CallBudget | None = None,
-    ) -> ModelReply: ...
+    ) -> ModelReply:
+        """One chat round-trip, consuming from ``budget`` if given."""
+        ...
 
 
 class ModelClient:
@@ -149,6 +156,7 @@ class ModelClient:
         metrics: Metrics | None = None,
         retry_policy: RetryPolicy = _MODEL_RETRY,
     ) -> None:
+        """Build a client bound to ``settings.model_service_url``/``model_name``."""
         if not settings.model_service_url:
             msg = "ModelClient requires settings.model_service_url"
             raise ValueError(msg)
@@ -169,6 +177,7 @@ class ModelClient:
         return self._protocol
 
     def close(self) -> None:
+        """Close the underlying HTTP client."""
         self._http.close()
 
     def health(self) -> None:
@@ -240,6 +249,7 @@ class ModelClient:
         tools: list[dict[str, Any]] | None,
         temperature: float,
     ) -> ModelReply:
+        """Send one request and record its latency/outcome via ``metrics`` and the logger."""
         payload: dict[str, object] = {
             "model": self.model_name,
             "messages": messages,
@@ -277,6 +287,7 @@ class ModelClient:
             ).debug("model request")
 
     def _request(self, payload: dict[str, object], headers: dict[str, str]) -> ModelReply:
+        """Send the request with retries, then parse the body into a :class:`ModelReply`."""
         response = retry_call(
             lambda: self._send_once(payload, headers),
             retry_on=lambda exc: isinstance(exc, _TransientModelError),
@@ -316,6 +327,7 @@ class ModelClient:
         return response
 
     def _log_retry(self, attempt: int, exc: Exception, delay_s: float) -> None:
+        """Log a retried transient failure's type (never its message) and the backoff delay."""
         # Log the failure *type* only: the exception message can embed the endpoint's response
         # body, which must never reach the logs (plan §10 logging hygiene).
         log.warning(
@@ -327,11 +339,13 @@ class ModelClient:
 
 
 def _rejects_tools(exc: ModelError) -> bool:
+    """Whether a 4xx error's message looks like the endpoint rejecting the ``tools`` field."""
     text = str(exc).lower()
     return "returned 4" in text and "tool" in text
 
 
 def _reply_from_message(message: dict[str, Any], usage: object) -> ModelReply:
+    """Build a :class:`ModelReply` from a chat-completions ``message`` and ``usage`` block."""
     content = message.get("content")
     text = content if isinstance(content, str) else ""
     if len(text) > MAX_REPLY_CHARS:
@@ -380,6 +394,7 @@ def _tool_call_from(item: object) -> ToolCall | None:
 
 
 def _opt_int(value: object) -> int | None:
+    """Coerce ``value`` to ``int``, or ``None`` if it can't be."""
     try:
         return int(str(value))
     except (TypeError, ValueError):

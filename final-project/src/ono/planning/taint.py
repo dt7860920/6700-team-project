@@ -63,6 +63,7 @@ class Hop:
     note: str
 
     def render(self) -> str:
+        """Format as ``file:line symbol - note``."""
         return f"{self.file}:{self.line} {self.symbol} - {self.note}"
 
 
@@ -78,9 +79,11 @@ class Evidence:
 
     @property
     def priority(self) -> int:
+        """Sort key: lower is stronger evidence (``source`` beats ``param``)."""
         return _PRIORITY[self.kind]
 
     def extend(self, hop: Hop) -> Evidence:
+        """Return a copy with ``hop`` appended (capped at ``_MAX_HOPS``), deduped if repeated."""
         if self.hops and self.hops[-1] == hop:
             return self
         hops = (*self.hops, hop)[-_MAX_HOPS:]
@@ -105,14 +108,17 @@ class SinkHit:
 
     @property
     def best(self) -> Evidence | None:
+        """The strongest evidence for this hit, or ``None`` if it has none."""
         return min(self.evidence, key=lambda e: e.priority) if self.evidence else None
 
     @property
     def params(self) -> tuple[Evidence, ...]:
+        """The ``param``-kind evidence (findings threatmap tries to resolve one hop up)."""
         return tuple(e for e in self.evidence if e.kind == "param")
 
     @property
     def key(self) -> tuple[str, int, str]:
+        """Identity used to dedupe/merge hits: one per ``(file, line, cwe)``."""
         return (self.file, self.line, self.cwe)
 
 
@@ -131,6 +137,7 @@ class FunctionTaint:
         parent: FunctionTaint | None,
         module_constants: set[str],
     ) -> None:
+        """Seed taint state from ``parent`` (if a closure) and run the fixpoint and sink scan."""
         self.fn = fn
         self.module = module
         self.language = module.language
@@ -151,6 +158,7 @@ class FunctionTaint:
 
     # -- setup ------------------------------------------------------------------------
     def _seed_params(self) -> None:
+        """Mark each parameter tainted/request-named per entry-point info, or as plain ``param``."""
         entry = self.fn.entry
         for p in self.fn.params:
             self.constants.discard(p)
@@ -182,6 +190,7 @@ class FunctionTaint:
             )
 
     def _fixpoint(self) -> None:
+        """Seed constants from assignments, then re-apply all assignments until taint settles."""
         assigned: set[str] = set()
         for a in self.fn.assigns:
             for t in a.targets:
@@ -200,6 +209,7 @@ class FunctionTaint:
                 break
 
     def _apply(self, a: Assign) -> bool:
+        """Apply ``a``'s evidence to its targets when stronger; returns whether anything changed."""
         evidence = self.evaluate(a.value)
         if not evidence:
             return False
@@ -250,6 +260,7 @@ class FunctionTaint:
         return self._propagate(e, depth)
 
     def _propagate(self, e: Expr, depth: int) -> list[Evidence]:
+        """Collect evidence from ``e``'s children (the index of a subscript is excluded)."""
         found: list[Evidence] = []
         seen: set[tuple[str, str, str]] = set()
         # ``d[key]``: the *index* never taints the value read (``ALLOWED[request.args["x"]]``)
@@ -263,6 +274,7 @@ class FunctionTaint:
         return found
 
     def _source_of(self, e: Expr) -> Evidence | None:
+        """Check ``e`` against request-object member access and global/method taint sources."""
         path = chain(e)
         if not path:
             return None
@@ -320,6 +332,7 @@ class FunctionTaint:
 
     # -- sinks ------------------------------------------------------------------------
     def _sinks(self) -> None:
+        """Scan every call and sink-named assignment target in ``self.fn`` for dangerous sinks."""
         for call in self.fn.calls:
             path = self.module.resolve(chain(call))
             for rule in rules_for(path, self.language):
@@ -344,6 +357,7 @@ class FunctionTaint:
                     )
 
     def _check(self, call: Expr, rule: SinkRule) -> None:
+        """Classify ``call``'s inspected argument against ``rule`` and emit a hit if warranted."""
         if rule.condition is not None and not rule.condition(call):
             return
         args = select_arg(call, rule.arg)
@@ -377,6 +391,7 @@ class FunctionTaint:
         evidence: tuple[Evidence, ...],
         taint_gated: bool,
     ) -> None:
+        """Record a ``SinkHit``, merging into an existing one at the same ``key`` if stronger."""
         hit = SinkHit(
             file=self.fn.file,
             line=line,

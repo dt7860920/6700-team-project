@@ -94,6 +94,8 @@ class ExecutorRequestError(ExecutorError):
     """Any other non-2xx answer; ``status_code`` and ``detail`` carry the specifics."""
 
     def __init__(self, status_code: int, detail: str, *, retry_after: float | None = None) -> None:
+        """Store the status code, detail and any ``Retry-After`` wait alongside the
+        formatted message."""
         super().__init__(f"executor returned {status_code}: {detail}")
         self.status_code = status_code
         self.detail = detail
@@ -114,6 +116,7 @@ class ExecutorClient:
         transport: httpx.BaseTransport | None = None,
         retry_policy: RetryPolicy = _EXECUTOR_RETRY,
     ) -> None:
+        """Build the underlying ``httpx.Client``, requiring a non-empty ``token``."""
         if not token:
             msg = "ExecutorClient needs the executor token"
             raise ValueError(msg)
@@ -129,12 +132,15 @@ class ExecutorClient:
         )
 
     def close(self) -> None:
+        """Close the underlying HTTP client."""
         self._http.close()
 
     def __enter__(self) -> Self:
+        """Return ``self`` for ``with`` usage."""
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """Close the client on context exit."""
         self.close()
 
     # -- transport ----------------------------------------------------------------
@@ -149,9 +155,13 @@ class ExecutorClient:
         timeout_s: float | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        """Issue one request, retrying transient failures per ``self._retry`` (see
+        :func:`_is_retriable`)."""
         idempotent = method.upper() in _IDEMPOTENT_METHODS
 
         def attempt() -> httpx.Response:
+            """One retry attempt: delegate to :meth:`_request_once` with the outer call's
+            arguments."""
             return self._request_once(
                 method,
                 path,
@@ -188,6 +198,8 @@ class ExecutorClient:
         timeout_s: float | None = None,
         headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        """Issue one request with no retry, translating transport failures and non-2xx
+        responses into the matching ``Executor*Error``."""
         try:
             response = self._http.request(
                 method,
@@ -224,6 +236,7 @@ class ExecutorClient:
 
     # -- service ------------------------------------------------------------------
     def health(self) -> ExecutorHealth:
+        """Current health of the Executor, retried on transient failure."""
         return ExecutorHealth.model_validate(self._request("GET", "/health").json())
 
     def health_once(self) -> ExecutorHealth:
@@ -232,6 +245,7 @@ class ExecutorClient:
         return ExecutorHealth.model_validate(self._request_once("GET", "/health").json())
 
     def list_sandboxes(self) -> list[SandboxInfo]:
+        """Every sandbox the Executor currently tracks."""
         data = self._request("GET", "/sandboxes").json()
         return [SandboxInfo.model_validate(item) for item in data]
 
@@ -249,6 +263,7 @@ class ExecutorClient:
     def create_from_archive(
         self, scan_id: str, archive: bytes, *, runtime: str = "python"
     ) -> SandboxInfo:
+        """Upload an already-packed gzipped tar and create a sandbox from it."""
         response = self._request(
             "POST",
             "/sandboxes",
@@ -260,6 +275,7 @@ class ExecutorClient:
         return SandboxInfo.model_validate(response.json())
 
     def get(self, sandbox_id: str) -> SandboxInfo:
+        """Current info for ``sandbox_id``."""
         return SandboxInfo.model_validate(self._request("GET", f"/sandboxes/{sandbox_id}").json())
 
     def destroy(self, sandbox_id: str) -> None:
@@ -268,6 +284,7 @@ class ExecutorClient:
             self._request("DELETE", f"/sandboxes/{sandbox_id}")
 
     def reset(self, sandbox_id: str) -> SandboxInfo:
+        """Reset ``sandbox_id`` back to its clean snapshot."""
         response = self._request(
             "POST", f"/sandboxes/{sandbox_id}/reset", timeout_s=max(self.timeout_s, 300.0)
         )
@@ -275,10 +292,12 @@ class ExecutorClient:
 
     # -- operations ---------------------------------------------------------------
     def read_file(self, sandbox_id: str, path: str) -> FileContent:
+        """Whole file content for ``path`` in ``sandbox_id``."""
         response = self._request("POST", f"/sandboxes/{sandbox_id}/read", json={"path": path})
         return FileContent.model_validate(response.json())
 
     def read_lines(self, sandbox_id: str, path: str, start: int, end: int) -> FileContent:
+        """Lines ``start..end`` of ``path`` in ``sandbox_id``."""
         response = self._request(
             "POST",
             f"/sandboxes/{sandbox_id}/read",
@@ -289,6 +308,7 @@ class ExecutorClient:
     def tree(
         self, sandbox_id: str, path: str = ".", *, max_entries: int = 2000, max_depth: int = 12
     ) -> TreeListing:
+        """Directory listing for ``sandbox_id``, bounded by ``max_entries``/``max_depth``."""
         response = self._request(
             "POST",
             f"/sandboxes/{sandbox_id}/tree",
@@ -306,6 +326,7 @@ class ExecutorClient:
         ignore_case: bool = False,
         max_matches: int = 200,
     ) -> GrepResult:
+        """Search ``sandbox_id``'s workspace for ``pattern``, bounded by ``max_matches``."""
         response = self._request(
             "POST",
             f"/sandboxes/{sandbox_id}/grep",
@@ -320,6 +341,7 @@ class ExecutorClient:
         return GrepResult.model_validate(response.json())
 
     def apply_patch(self, sandbox_id: str, diff: str) -> PatchResult:
+        """Apply a unified diff to ``sandbox_id``'s workspace."""
         response = self._request(
             "POST",
             f"/sandboxes/{sandbox_id}/apply_patch",
@@ -329,6 +351,7 @@ class ExecutorClient:
         return PatchResult.model_validate(response.json())
 
     def run(self, sandbox_id: str, cmd: str, timeout_s: float | None = None) -> RunResult:
+        """Run ``cmd`` in ``sandbox_id``, bounded by ``timeout_s``."""
         body: dict[str, Any] = {"cmd": cmd}
         if timeout_s is not None:
             body["timeout_s"] = timeout_s
@@ -341,6 +364,7 @@ class ExecutorClient:
         return RunResult.model_validate(response.json())
 
     def run_tests(self, sandbox_id: str, timeout_s: float | None = None) -> TestRunResult:
+        """Detect and run the test suite in ``sandbox_id``, bounded by ``timeout_s``."""
         body: dict[str, Any] = {}
         if timeout_s is not None:
             body["timeout_s"] = timeout_s
@@ -395,43 +419,54 @@ class SandboxHandle:
 
     @property
     def sandbox_id(self) -> str:
+        """This handle's sandbox id."""
         return self.info.sandbox_id
 
     def read_file(self, path: str) -> FileContent:
+        """See :meth:`ExecutorClient.read_file`."""
         return self.client.read_file(self.sandbox_id, path)
 
     def read_lines(self, path: str, start: int, end: int) -> FileContent:
+        """See :meth:`ExecutorClient.read_lines`."""
         return self.client.read_lines(self.sandbox_id, path, start, end)
 
     def tree(self, path: str = ".", *, max_entries: int = 2000, max_depth: int = 12) -> TreeListing:
+        """See :meth:`ExecutorClient.tree`."""
         return self.client.tree(self.sandbox_id, path, max_entries=max_entries, max_depth=max_depth)
 
     def grep(
         self, pattern: str, path: str = ".", *, ignore_case: bool = False, max_matches: int = 200
     ) -> GrepResult:
+        """See :meth:`ExecutorClient.grep`."""
         return self.client.grep(
             self.sandbox_id, pattern, path, ignore_case=ignore_case, max_matches=max_matches
         )
 
     def apply_patch(self, diff: str) -> PatchResult:
+        """See :meth:`ExecutorClient.apply_patch`."""
         return self.client.apply_patch(self.sandbox_id, diff)
 
     def run(self, cmd: str, timeout_s: float | None = None) -> RunResult:
+        """See :meth:`ExecutorClient.run`."""
         return self.client.run(self.sandbox_id, cmd, timeout_s)
 
     def run_tests(self, timeout_s: float | None = None) -> TestRunResult:
+        """See :meth:`ExecutorClient.run_tests`."""
         return self.client.run_tests(self.sandbox_id, timeout_s)
 
     def provision(
         self, timeout_s: float | None = None, *, near: list[str] | None = None
     ) -> ProvisionResult:
+        """See :meth:`ExecutorClient.provision`."""
         return self.client.provision(self.sandbox_id, timeout_s, near=near)
 
     def reset(self) -> SandboxInfo:
+        """Reset the sandbox and update ``self.info`` to the result."""
         self.info = self.client.reset(self.sandbox_id)
         return self.info
 
     def destroy(self) -> None:
+        """See :meth:`ExecutorClient.destroy`."""
         self.client.destroy(self.sandbox_id)
 
 
@@ -458,6 +493,8 @@ def _is_retriable(exc: Exception, *, idempotent: bool) -> bool:
 
 
 def _detail(response: httpx.Response) -> str:
+    """Short human-readable error message from an HTTP response (its JSON ``detail``, or
+    raw text)."""
     try:
         data = response.json()
     except ValueError:

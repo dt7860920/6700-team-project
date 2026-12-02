@@ -56,6 +56,7 @@ _TAIL = 600
 
 
 def _oracle_source() -> str:
+    """The ``_oracle.py`` module's own source text, to ship into the jail unchanged."""
     return resources.files("ono.verifier").joinpath("_oracle.py").read_text(encoding="utf-8")
 
 
@@ -227,6 +228,7 @@ class OracleResult:
 
     @property
     def evidence(self) -> str:
+        """One line naming the at-sink hit and the payload it received, or "" if none fired."""
         hit = next((h for h in self.hits if h.get("at_sink")), None)
         if hit is None:
             return ""
@@ -247,6 +249,8 @@ def stage_command(poc_code: str) -> str:
 
 
 def oracle_command(finding: Finding, canary: str) -> str:
+    """The ``python3 -I`` command that runs the staged oracle against ``finding`` with
+    ``canary``."""
     config = {
         "cwe": finding.cwe,
         "sink_file": finding.file,
@@ -309,6 +313,8 @@ def summarize(result: OracleResult, finding: Finding) -> str:
 
 
 def _explain(result: OracleResult, finding: Finding, *, full_traceback: bool) -> str:
+    """Shared implementation of :func:`explain`/:func:`summarize`; differ only in traceback
+    length."""
     if not result.ok:
         return result.error
     if result.fired:
@@ -356,6 +362,7 @@ def _explain(result: OracleResult, finding: Finding, *, full_traceback: bool) ->
 
 
 def _last_line(text: str) -> str:
+    """The last non-blank line of ``text``, trimmed to 300 chars."""
     lines = [ln.strip() for ln in text.strip().splitlines() if ln.strip()]
     return lines[-1][:300] if lines else ""
 
@@ -413,19 +420,28 @@ class SinkOracleProtocol(Protocol):
     sandbox: SandboxExecutor
     runs: int
 
-    def stage(self, poc_code: str) -> str: ...
+    def stage(self, poc_code: str) -> str:
+        """Write the oracle and ``poc_code`` into the sandbox; "" on success, else why not."""
+        ...
 
-    def run(self, finding: Finding, poc_code: str, canary: str) -> OracleResult: ...
+    def run(self, finding: Finding, poc_code: str, canary: str) -> OracleResult:
+        """Stage ``poc_code`` and run it against ``finding`` with ``canary``."""
+        ...
 
-    def run_staged(self, finding: Finding, canary: str) -> OracleResult: ...
+    def run_staged(self, finding: Finding, canary: str) -> OracleResult:
+        """Run the oracle against whatever PoC is currently staged on disk."""
+        ...
 
-    def cleanup(self) -> None: ...
+    def cleanup(self) -> None:
+        """Remove the staged oracle/PoC files from the sandbox."""
+        ...
 
 
 class SinkOracle:
     """Runs PoCs for one finding inside one jail."""
 
     def __init__(self, sandbox: SandboxExecutor, *, timeout_s: float) -> None:
+        """Bind the oracle to ``sandbox``, running each PoC under ``timeout_s`` seconds."""
         self.sandbox = sandbox
         self.timeout_s = timeout_s
         self.runs = 0
@@ -472,4 +488,5 @@ class SinkOracle:
         return result
 
     def cleanup(self) -> None:
+        """Remove the staged ``.ono/`` oracle/PoC directory from the sandbox."""
         self.sandbox.run(f"rm -rf {ORACLE_DIR}", timeout_s=10.0)

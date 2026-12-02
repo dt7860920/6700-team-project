@@ -81,11 +81,13 @@ _bearer = HTTPBearer(auto_error=False, description="The shared executor_token.")
 
 
 def _manager(request: Request) -> SandboxManager:
+    """FastAPI dependency: the app's single ``SandboxManager``."""
     manager: SandboxManager = request.app.state.manager
     return manager
 
 
 def _expected_token(request: Request) -> str:
+    """FastAPI dependency: the configured ``executor_token``."""
     token: str = request.app.state.token
     return token
 
@@ -113,6 +115,7 @@ def _require_token(
 
 
 def _sandbox(sandbox_id: str, manager: Annotated[SandboxManager, Depends(_manager)]) -> Sandbox:
+    """FastAPI dependency: look up ``sandbox_id`` or raise 404."""
     sandbox = manager.get(sandbox_id)
     if sandbox is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"sandbox {sandbox_id!r} not found")
@@ -141,6 +144,7 @@ class BodyTooLargeError(Exception):
     """Raised inside ``receive()`` by :class:`BodyLimitMiddleware` once the cap is crossed."""
 
     def __init__(self, max_bytes: int) -> None:
+        """Record the cap (in bytes) that the body exceeded."""
         super().__init__(f"request body is larger than {max_bytes} bytes")
         self.max_bytes = max_bytes
 
@@ -160,14 +164,17 @@ class BodyLimitMiddleware:
     """
 
     def __init__(self, app: _ASGIApp, *, max_bytes: int) -> None:
+        """Wrap ``app``, capping every non-exempt request body at ``max_bytes``."""
         self.app = app
         self.max_bytes = max_bytes
 
     @staticmethod
     def exempt(scope: _Scope) -> bool:
+        """True for ``POST /sandboxes``, the archive upload exempt from this cap."""
         return bool(scope.get("method") == "POST" and scope.get("path") == "/sandboxes")
 
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
+        """ASGI entrypoint: reject or cut off requests whose body exceeds ``max_bytes``."""
         if scope["type"] != "http" or self.exempt(scope):
             await self.app(scope, receive, send)
             return
@@ -183,6 +190,7 @@ class BodyLimitMiddleware:
         response_started = False
 
         async def capped_receive() -> _Message:
+            """Wrap ``receive()``, raising ``BodyTooLargeError`` once the total overflows."""
             nonlocal received, exceeded
             message = await receive()
             if message["type"] == "http.request":
@@ -193,6 +201,7 @@ class BodyLimitMiddleware:
             return message
 
         async def guarded_send(message: _Message) -> None:
+            """Wrap ``send()``, swapping in the 413 response once ``exceeded`` is set."""
             nonlocal response_started
             if not exceeded:
                 await send(message)
@@ -211,6 +220,7 @@ class BodyLimitMiddleware:
 
 
 def _content_length(scope: _Scope) -> int | None:
+    """Parse the ``Content-Length`` header from an ASGI scope, if present and valid."""
     for name, value in scope.get("headers", ()):
         if name == b"content-length":
             try:
@@ -237,6 +247,7 @@ def create_executor_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """Start the TTL sweeper on startup; close the manager (destroys all jails) on shutdown."""
         manager.start_sweeper()
         log.info(
             "executor ready (bind=%s:%d, image=%s, ttl=%.0fs, mem=%dMB, cpus=%.1f, pids=%d)",
@@ -276,33 +287,40 @@ def create_executor_app(
     # -- error mapping ----------------------------------------------------------
     @app.exception_handler(SandboxPathError)
     async def _bad_input(_: Request, exc: SandboxPathError) -> JSONResponse:
+        """Map an invalid/escaping path to 422."""
         return _error(_UNPROCESSABLE, str(exc))
 
     @app.exception_handler(SandboxOperationError)
     async def _op_failed(_: Request, exc: SandboxOperationError) -> JSONResponse:
+        """Map a failed sandbox operation (e.g. a bad patch) to 400."""
         return _error(status.HTTP_400_BAD_REQUEST, str(exc))
 
     @app.exception_handler(SandboxNotRunningError)
     async def _not_running(_: Request, exc: SandboxNotRunningError) -> JSONResponse:
+        """Map a dead sandbox container to 409 (client should ``reset``)."""
         return _error(status.HTTP_409_CONFLICT, str(exc))
 
     @app.exception_handler(SandboxLimitError)
     async def _too_many(_: Request, exc: SandboxLimitError) -> JSONResponse:
+        """Map hitting the concurrent-sandbox limit to 429."""
         return _error(status.HTTP_429_TOO_MANY_REQUESTS, str(exc))
 
     @app.exception_handler(DockerUnavailableError)
     async def _no_docker(_: Request, exc: DockerUnavailableError) -> JSONResponse:
+        """Map an unreachable Docker daemon to 503, logging the cause."""
         log.error("executor: docker unavailable: %s", exc)
         return _error(status.HTTP_503_SERVICE_UNAVAILABLE, "docker daemon unavailable")
 
     @app.exception_handler(SandboxError)
     async def _sandbox_failed(_: Request, exc: SandboxError) -> JSONResponse:
+        """Catch-all: map any other sandbox error to 500, logging the cause."""
         log.error("executor: sandbox error: %s", exc)
         return _error(status.HTTP_500_INTERNAL_SERVER_ERROR, "sandbox operation failed")
 
     # -- ops --------------------------------------------------------------------
     @app.get("/health", response_model=ExecutorHealth, tags=["ops"])
     async def health(manager: ManagerDep) -> ExecutorHealth:
+        """``GET /health``: liveness plus Docker reachability (unauthenticated)."""
         docker_ok = await run_in_threadpool(manager.ping)
         return ExecutorHealth(
             status="ok" if docker_ok else "degraded",
@@ -320,6 +338,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def list_sandboxes(manager: ManagerDep) -> list[SandboxInfo]:
+        """``GET /sandboxes``: list live sandboxes."""
         return [s.info() for s in manager.active()]
 
     @app.post(
@@ -358,6 +377,7 @@ def create_executor_app(
             ),
         ] = "python",
     ) -> SandboxInfo:
+        """``POST /sandboxes``: stream the uploaded archive to disk and create a sandbox from it."""
         # The body goes straight to a file in the snapshot directory, one chunk at a
         # time, with the byte cap enforced as it streams: the Executor's RAM never holds
         # the archive (issue #96). The manager takes the file over from here (it becomes
@@ -393,6 +413,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def get_sandbox(sandbox: SandboxDep) -> SandboxInfo:
+        """``GET /sandboxes/{sandbox_id}``: sandbox metadata."""
         return sandbox.info()
 
     @app.delete(
@@ -403,6 +424,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def destroy_sandbox(sandbox: SandboxDep, manager: ManagerDep) -> Response:
+        """``DELETE /sandboxes/{sandbox_id}``: tear down the sandbox (always succeeds)."""
         manager.destroy(sandbox)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -414,6 +436,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def reset_sandbox(sandbox: SandboxDep) -> SandboxInfo:
+        """``POST /sandboxes/{sandbox_id}/reset``: restore the snapshot; revives a dead jail."""
         return sandbox.reset()
 
     # -- operations -------------------------------------------------------------
@@ -425,6 +448,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def read(sandbox: SandboxDep, body: ReadRequest) -> FileContent:
+        """``POST /sandboxes/{sandbox_id}/read``: read a whole file or a line range."""
         if body.start is None and body.end is None:
             return sandbox.read_file(body.path)
         start = body.start or 1
@@ -439,6 +463,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def tree(sandbox: SandboxDep, body: TreeRequest | None = None) -> TreeListing:
+        """``POST /sandboxes/{sandbox_id}/tree``: list the workspace."""
         body = body or TreeRequest()
         return sandbox.tree(body.path, max_entries=body.max_entries, max_depth=body.max_depth)
 
@@ -450,6 +475,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def grep(sandbox: SandboxDep, body: GrepRequest) -> GrepResult:
+        """``POST /sandboxes/{sandbox_id}/grep``: regex search the workspace."""
         return sandbox.grep(
             body.pattern, body.path, ignore_case=body.ignore_case, max_matches=body.max_matches
         )
@@ -462,6 +488,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def apply_patch(sandbox: SandboxDep, body: PatchRequest) -> PatchResult:
+        """``POST /sandboxes/{sandbox_id}/apply_patch``: apply a unified diff."""
         return sandbox.apply_patch(body.diff)
 
     @app.post(
@@ -472,6 +499,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def run(sandbox: SandboxDep, body: RunRequest) -> RunResult:
+        """``POST /sandboxes/{sandbox_id}/run``: run a shell command with a hard timeout."""
         return sandbox.run(body.cmd, body.timeout_s)
 
     @app.post(
@@ -482,6 +510,7 @@ def create_executor_app(
         responses=_ERRORS,
     )
     def run_tests(sandbox: SandboxDep, body: TestRunRequest | None = None) -> TestRunResult:
+        """``POST /sandboxes/{sandbox_id}/run_tests``: detect and run the repo's test command."""
         body = body or TestRunRequest()
         return sandbox.run_tests(body.timeout_s)
 
@@ -503,6 +532,7 @@ def create_executor_app(
         ),
     )
     def provision(sandbox: SandboxDep, body: ProvisionRequest | None = None) -> ProvisionResult:
+        """``POST /sandboxes/{sandbox_id}/provision``: build declared deps, ship into the jail."""
         body = body or ProvisionRequest()
         return sandbox.provision(body.timeout_s, near=body.near)
 
@@ -510,6 +540,7 @@ def create_executor_app(
 
 
 def _error(code: int, detail: str) -> JSONResponse:
+    """Build a JSON ``ErrorResponse`` body with the given status code."""
     return JSONResponse(status_code=code, content=ErrorResponse(detail=detail).model_dump())
 
 

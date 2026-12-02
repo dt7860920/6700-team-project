@@ -119,6 +119,7 @@ class AnalysisResult:
 
     @property
     def summary(self) -> str:
+        """Human-readable one-liner: counts proven vs. unproven, and rung-hidden findings."""
         n = len(self.findings)
         if self.candidate_count == 0:
             return (
@@ -174,17 +175,20 @@ class BaseAnalyzer(ABC):
     backend: str = "base"
 
     def __init__(self, settings: Settings) -> None:
+        """Store settings and set up the per-thread progress-sink slot."""
         self.settings = settings
         self._progress_local = threading.local()
 
     # -- Progress ---------------------------------------------------------
     @property
     def _progress(self) -> ProgressSink:
+        """The sink bound to the calling thread, or a no-op sink if none is bound."""
         sink: ProgressSink | None = getattr(self._progress_local, "sink", None)
         return sink if sink is not None else _NULL_PROGRESS
 
     @contextmanager
     def _bound_progress(self, sink: ProgressSink | None) -> Iterator[None]:
+        """Bind ``sink`` to this thread for the block; restore the previous sink after."""
         previous: ProgressSink | None = getattr(self._progress_local, "sink", None)
         # A nested bind (ServiceAnalyzer.run -> BaseAnalyzer.run) keeps the outer sink.
         self._progress_local.sink = sink if sink is not None else previous
@@ -206,10 +210,12 @@ class BaseAnalyzer(ABC):
         *,
         progress: ProgressSink | None = None,
     ) -> AnalysisResult:
+        """Bind ``progress`` for this thread and run the ingest->verify pipeline."""
         with self._bound_progress(progress):
             return self._run_stages(scan_id, target, options)
 
     def _run_stages(self, scan_id: str, target: Target, options: ScanOptions) -> AnalysisResult:
+        """Run each stage in order, record per-stage timing, and assemble the result."""
         stages: list[StageResult] = []
 
         with self._timed("ingest", stages) as note:
@@ -280,9 +286,15 @@ class BaseAnalyzer(ABC):
 
     @contextmanager
     def _timed(self, stage: StageName, sink: list[StageResult]) -> Iterator[Callable[[str], None]]:
+        """Time a stage block, append its :class:`StageResult` to ``sink``, and report it.
+
+        Yields a ``note(text)`` callback the caller can use to set the result's summary; a
+        raised exception is recorded as a failed stage and re-raised.
+        """
         summary = ""
 
         def note(text: str) -> None:
+            """Set the stage's summary text."""
             nonlocal summary
             summary = text
 
@@ -422,6 +434,7 @@ class MockAnalyzer(BaseAnalyzer):
 
     # -- Stage 1 ------------------------------------------------------------
     def ingest(self, target: Target, options: ScanOptions) -> str:
+        """Return a snapshot reference; no cloning happens on the mock backend."""
         # TODO(D3): clone the pinned snapshot into the egress-blocked sandbox,
         # strip .git / CVE strings, parse with tree-sitter, build the call graph.
         if target.kind == "snippet":
@@ -431,6 +444,7 @@ class MockAnalyzer(BaseAnalyzer):
 
     # -- Stage 2 ------------------------------------------------------------
     def sast_shortlist(self, target: Target, options: ScanOptions) -> list[Candidate]:
+        """Regex-scan a pasted snippet, or derive candidates from the target's canned findings."""
         # TODO(D3): Semgrep + CodeQL -> SARIF -> normalized Candidate queue.
         if target.kind == "snippet":
             return _scan_snippet(options.snippet or "")
@@ -441,6 +455,7 @@ class MockAnalyzer(BaseAnalyzer):
 
     # -- Stage 3 ------------------------------------------------------------
     def plan(self, target: Target, candidates: list[Candidate]) -> Plan:
+        """Build a canned per-candidate scaffold; does not re-rank the queue."""
         # TODO(D3): prompt the frozen Qwen planner role to emit the scaffold.
         if not candidates:
             return Plan(steps=["ANALYZE entry-points", "REPORT none"])
@@ -451,6 +466,7 @@ class MockAnalyzer(BaseAnalyzer):
     def analyze(
         self, scan_id: str, target: Target, candidates: list[Candidate], plan: Plan
     ) -> list[Finding]:
+        """Build findings from snippet candidates, or return the target's canned findings."""
         # TODO(D3): LangGraph ReAct loop over the Qwen analyst role with a hard
         # tool-call budget, backed by vLLM (local) or a remote endpoint (service).
         if target.kind == "snippet":
@@ -461,6 +477,7 @@ class MockAnalyzer(BaseAnalyzer):
 
     # -- Stage 5 ------------------------------------------------------------
     def verify(self, target: Target, findings: list[Finding]) -> list[Finding]:
+        """No-op: return findings unchanged (the mock cannot prove anything)."""
         # TODO(D3): deterministic checks - line/symbol exists, PoC reaches the
         # sink, patch applies, PoC no longer fires, tests still pass - with a
         # bounded (settings.max_verifier_retries) self-correction loop.
@@ -494,6 +511,7 @@ def _canned_findings(target_id: str, scan_id: str) -> list[Finding]:
         patch_diff: str,
         detection_rule: str | None = None,
     ) -> Finding:
+        """Build one canned ``Finding`` with ids derived from ``scan_id``/``target_id``."""
         return Finding(
             finding_id=finding_id_for(scan_id, target_id, file, line_range[0], cwe),
             fingerprint=fingerprint_for(target_id, file, line_range[0], cwe),
@@ -691,10 +709,12 @@ _SNIPPET_FIXES = {
 
 
 def _scan_snippet(code: str) -> list[Candidate]:
+    """Run the shared regex pattern table over a pasted snippet."""
     return scan_text(code, "snippet.py")
 
 
 def _finding_from_snippet_candidate(scan_id: str, target_id: str, c: Candidate) -> Finding:
+    """Turn one regex-matched snippet candidate into an unverified, rung-2 ``Finding``."""
     severity = next(sev for cwe, _p, _r, sev in _SNIPPET_RULES if cwe == c.cwe_hint)
     patch = (
         f"--- a/{c.file}\n+++ b/{c.file}\n"
@@ -732,6 +752,7 @@ def _finding_from_snippet_candidate(scan_id: str, target_id: str, c: Candidate) 
 
 
 def _indent_of(line: str) -> str:
+    """The leading whitespace of ``line``, for indenting the suggested-fix patch comment."""
     return line[: len(line) - len(line.lstrip())]
 
 
@@ -781,6 +802,7 @@ class ServiceAnalyzer(BaseAnalyzer):
         memory: KnowledgeMemory | None = None,
         metrics: Metrics | None = None,
     ) -> None:
+        """Wire up the model client, Executor, orchestrator and graded verifier."""
         super().__init__(settings)
         if not settings.model_service_url:  # Settings already validates this; be explicit.
             msg = "ServiceAnalyzer requires settings.model_service_url"
@@ -831,6 +853,10 @@ class ServiceAnalyzer(BaseAnalyzer):
         *,
         progress: ProgressSink | None = None,
     ) -> AnalysisResult:
+        """Preflight the Executor and model, run the pipeline, fold in SCA, then clean up.
+
+        The clone workspace is removed in a ``finally`` whether or not the run succeeds.
+        """
         self._local.workspace = ingest.workspace_path(self.settings.workspace_dir, scan_id)
         self._local.scan_id = scan_id
         try:
@@ -897,6 +923,7 @@ class ServiceAnalyzer(BaseAnalyzer):
 
     @property
     def _workspace(self) -> Path:
+        """The current scan's clone directory; raises if a stage runs outside ``run()``."""
         workspace: Path | None = getattr(self._local, "workspace", None)
         if workspace is None:  # a stage was called outside ``run``
             msg = "ServiceAnalyzer stages must run via run(); no workspace is set"
@@ -905,6 +932,7 @@ class ServiceAnalyzer(BaseAnalyzer):
 
     # -- Stage 1 ------------------------------------------------------------
     def ingest(self, target: Target, options: ScanOptions) -> str:
+        """Shallow-clone (or write) the target into the scan's workspace; return its path."""
         # TODO(D3): run the clone inside the egress-blocked sandbox container and strip
         # CVE strings; tree-sitter parse + call graph. For now: shallow clone into the
         # local workspace, .git removed, nothing executed.
@@ -919,6 +947,7 @@ class ServiceAnalyzer(BaseAnalyzer):
 
     # -- Stage 2 ------------------------------------------------------------
     def sast_shortlist(self, target: Target, options: ScanOptions) -> list[Candidate]:
+        """Run Semgrep (or the regex fallback) over the workspace to build the candidate queue."""
         # TODO(D3): add CodeQL -> SARIF alongside Semgrep; union with entry points.
         result = sast.shortlist(
             self._workspace,
@@ -989,6 +1018,7 @@ class ServiceAnalyzer(BaseAnalyzer):
     def analyze(
         self, scan_id: str, target: Target, candidates: list[Candidate], plan: Plan
     ) -> list[Finding]:
+        """Run the detection orchestrator's planner+analyst loop over the candidate queue."""
         report = self.orchestrator.detect(
             scan_id, target.target_id, self._workspace, candidates, progress=self.report
         )
@@ -1020,6 +1050,7 @@ class ServiceAnalyzer(BaseAnalyzer):
 
     @property
     def _scan_id(self) -> str:
+        """The current scan's id; raises if ``verify`` runs outside ``run()``."""
         scan_id: str | None = getattr(self._local, "scan_id", None)
         if scan_id is None:
             msg = "ServiceAnalyzer.verify must run via run(); no scan id is set"

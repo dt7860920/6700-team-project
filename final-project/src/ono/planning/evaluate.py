@@ -33,6 +33,8 @@ _EXTENSIONS = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
 
 @dataclass(frozen=True, slots=True)
 class Planted:
+    """One ``VULN:`` marker found in the corpus: an intended true positive."""
+
     file: str
     line: int
     cwe: str
@@ -40,14 +42,17 @@ class Planted:
 
     @property
     def language(self) -> str:
+        """Language inferred from ``file``'s extension."""
         return _language_of(self.file)
 
     @property
     def label(self) -> str:
+        """Format as ``file:line CWE``."""
         return f"{self.file}:{self.line} {self.cwe}"
 
 
 def _language_of(file: str) -> str:
+    """Language bucket (``python``/``typescript``/``javascript``) for ``file``'s extension."""
     suffix = Path(file).suffix.lower()
     if suffix == ".py":
         return "python"
@@ -76,6 +81,8 @@ def planted_vulns(root: Path) -> list[Planted]:
 
 @dataclass(slots=True)
 class Score:
+    """Recall/precision/F1 and the concrete caught/missed/false-positive lists for one engine."""
+
     engine: str
     caught: list[Planted] = field(default_factory=list)
     missed: list[Planted] = field(default_factory=list)
@@ -84,28 +91,34 @@ class Score:
 
     @property
     def tp(self) -> int:
+        """True-positive count."""
         return len(self.caught)
 
     @property
     def fp(self) -> int:
+        """False-positive count."""
         return len(self.false_positives)
 
     @property
     def fn(self) -> int:
+        """False-negative count."""
         return len(self.missed)
 
     @property
     def recall(self) -> float:
+        """``tp / (tp + fn)``, or 0.0 if there is nothing planted."""
         total = self.tp + self.fn
         return self.tp / total if total else 0.0
 
     @property
     def precision(self) -> float:
+        """``tp / (tp + fp)``, or 0.0 if nothing was flagged."""
         total = self.tp + self.fp
         return self.tp / total if total else 0.0
 
     @property
     def f1(self) -> float:
+        """Harmonic mean of precision and recall, or 0.0 if both are zero."""
         p, r = self.precision, self.recall
         return 2 * p * r / (p + r) if (p + r) else 0.0
 
@@ -194,6 +207,7 @@ class Movement:
 
 
 def compare(before: Score, after: Score) -> Movement:
+    """Diff two scores over the same corpus into fixed/regressed cases and FP deltas."""
     before_caught = set(before.caught)
     after_caught = set(after.caught)
     before_fp = {(c.file, c.line, c.cwe_hint) for c in before.false_positives}
@@ -228,6 +242,7 @@ def render_table(
 
 
 def _row(s: Score, scope: str) -> str:
+    """Render one Markdown table row for ``s`` labeled with ``scope``."""
     return (
         f"| {s.engine} | {scope} | {s.tp} | {s.fp} | {s.fn} | "
         f"{s.recall:.0%} | {s.precision:.0%} | {s.f1:.2f} |"

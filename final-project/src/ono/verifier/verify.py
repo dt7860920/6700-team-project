@@ -90,10 +90,13 @@ class ExecutorProvider(Protocol):
 
     def sandbox(
         self, scan_id: str, workspace_dir: Path, *, runtime: str = "python"
-    ) -> AbstractContextManager[SandboxExecutor]: ...
+    ) -> AbstractContextManager[SandboxExecutor]:
+        """Open (as a context manager) one resettable sandbox for ``scan_id``'s verify stage."""
+        ...
 
 
 def _no_progress(message: str) -> None:
+    """No-op progress callback, used when the caller passes none."""
     return None
 
 
@@ -112,6 +115,7 @@ class VerifyReport:
 
     @property
     def summary(self) -> str:
+        """One line: reachable/fixed counts, model-call budget use, dependencies, harvest."""
         n = len(self.findings)
         text = (
             f"{self.reachable}/{n} proven reachable (rung 3), {self.fixed} fixed (rung 4); "
@@ -209,6 +213,7 @@ class GradedVerifier:
         trajectories: TrajectoryWriter | None = None,
         memory: KnowledgeMemory | None = None,
     ) -> None:
+        """Bind the model, sandbox provider, and prover/fixer budgets for one scan's verify run."""
         self.settings = settings
         self.model = model
         self.executor = executor
@@ -365,6 +370,7 @@ class GradedVerifier:
         budget: CallBudget,
         dependencies: ProvisionResult | None = None,
     ) -> Finding:
+        """Climb the rung ladder for ``finding``: anchor, then reachability, then a fix."""
         v = Verification()
         if dependencies is not None:
             v.dependencies = dependencies.summary[:500]
@@ -440,6 +446,8 @@ class GradedVerifier:
         memory_hint: str = "",
         note: str = "",
     ) -> tuple[Poc | None, VerificationCheck]:
+        """Run the prover-and-oracle loop up to ``max_verifier_retries`` times until the PoC
+        fires at the flagged sink, or return the last attempt with a failed/timed-out check."""
         previous: Poc | None = None
         failure = ""  # the full explanation, for the prover's next attempt
         summary = ""  # the short one (exception's last line, hint), for the record
@@ -612,6 +620,8 @@ class GradedVerifier:
         return applied_check, poc_check, tests_check, tests_check.status != "failed"
 
     def _run_tests(self, sandbox: SandboxExecutor) -> VerificationCheck:
+        """Run the target's test suite; if it fails, re-run on an unpatched baseline before
+        blaming the patch (a suite that already fails in the jail stays inconclusive)."""
         result = sandbox.run_tests(timeout_s=self.settings.verifier_tests_timeout_s)
         if not result.detected:
             return VerificationCheck(
@@ -687,6 +697,7 @@ class GradedVerifier:
         return note
 
     def _window(self, toolbox: ToolBox, finding: Finding) -> str:
+        """The flagged line plus ``context_lines`` of surrounding code, for the prover/fixer."""
         span = self.settings.context_lines
         start = max(1, finding.line_range[0] - span)
         end = finding.line_range[1] + span
@@ -780,6 +791,7 @@ def _rerun_staged_poc(oracle: SinkOracleProtocol, finding: Finding, canary: str)
 def _patch_failure(
     applied: VerificationCheck, poc: VerificationCheck, tests: VerificationCheck
 ) -> str:
+    """The specific reason a patch attempt was rejected, for the fixer's next attempt."""
     if applied.status == "failed":
         return f"the patch did not apply: {applied.detail}"
     if poc.status == "failed":
@@ -812,6 +824,7 @@ def _apply(
     verification: Verification,
     patch_diff: str | None = None,
 ) -> Finding:
+    """Return a copy of ``finding`` with its rung, verified flag, verification, and patch set."""
     update: dict[str, object] = {
         "rung": rung,
         "verified": verified,

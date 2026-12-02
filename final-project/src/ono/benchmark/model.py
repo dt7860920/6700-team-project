@@ -37,6 +37,7 @@ class GroundTruth(BaseModel):
     repos: list[RepoGroundTruth] = Field(default_factory=list)
 
     def by_key(self, key: str) -> RepoGroundTruth | None:
+        """The ground truth for repo ``key``, or ``None`` if it isn't curated."""
         return next((r for r in self.repos if r.key == key), None)
 
 
@@ -52,6 +53,8 @@ class ExpectedOutcome(BaseModel):
 
 
 class CweTally(BaseModel):
+    """Expected/detected/verified counts for one CWE within a :class:`Scorecard`."""
+
     cwe: str
     expected: int = 0
     detected: int = 0
@@ -76,10 +79,12 @@ class Scorecard(BaseModel):
 
     @property
     def detection_recall(self) -> float:
+        """Share of this repo's expected vulnerabilities that were detected at all."""
         return self.detected / self.expected_total if self.expected_total else 0.0
 
     @property
     def verification_recall(self) -> float:
+        """Share of this repo's expected vulnerabilities that were verified (rung >= 3)."""
         return self.verified / self.expected_total if self.expected_total else 0.0
 
 
@@ -96,8 +101,10 @@ class AggregateScore(BaseModel):
 
     @property
     def detection_recall(self) -> float:
+        """Share of all expected vulnerabilities, across every scored repo, that were detected."""
         return self.detected / self.expected_total if self.expected_total else 0.0
 
     @property
     def verification_recall(self) -> float:
+        """Share of all expected vulnerabilities, across every scored repo, that were verified."""
         return self.verified / self.expected_total if self.expected_total else 0.0

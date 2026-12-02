@@ -66,6 +66,7 @@ def ingest_target(
 
 
 def write_snippet(code: str, workspace: Path) -> Path:
+    """Write an inline snippet target's source as the workspace's one file."""
     path = workspace / SNIPPET_FILE
     path.write_text(code, encoding="utf-8")
     # Log a size only - never the snippet path or its contents (plan §10 logging hygiene).
@@ -148,6 +149,7 @@ def strip_git(root: Path) -> None:
 
 
 def _within(child: Path, parent: Path) -> bool:
+    """True when ``child`` is ``parent`` or a descendant of it."""
     try:
         child.relative_to(parent)
     except ValueError:
@@ -179,6 +181,7 @@ def neutralize_escaping_symlinks(root: Path) -> int:
 
 
 def dir_size_bytes(root: Path) -> int:
+    """Total size in bytes of every regular file under ``root`` (symlink targets not followed)."""
     total = 0
     for dirpath, _dirs, files in os.walk(root):
         for name in files:

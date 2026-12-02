@@ -149,6 +149,7 @@ def read_fd(fd: int, limit: int) -> tuple[bytes, bool]:
 
 
 def cap_text(text: str, cap_bytes: int) -> tuple[str, bool]:
+    """Truncate ``text`` to at most ``cap_bytes`` UTF-8 bytes; the flag says if it was cut."""
     raw = text.encode("utf-8", "replace")
     if len(raw) <= cap_bytes:
         return text, False
@@ -161,6 +162,7 @@ def cap_text(text: str, cap_bytes: int) -> tuple[str, bool]:
 
 
 def op_read(root: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Read a file, whole or by 1-based ``start``/``end`` line range, capped at ``cap_bytes``."""
     path = str(args["path"])
     start = args.get("start")
     end = args.get("end")
@@ -221,6 +223,7 @@ def op_read(root: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _kind(entry: os.DirEntry[str]) -> str:
+    """Classify a directory entry as ``"symlink"``, ``"dir"``, ``"file"`` or ``"other"``."""
     if entry.is_symlink():
         return "symlink"
     if entry.is_dir(follow_symlinks=False):
@@ -244,6 +247,7 @@ def _open_scope(root: str, path: str) -> tuple[int, str]:
 
 
 def op_tree(root: str, args: dict[str, Any]) -> dict[str, Any]:
+    """List files/dirs under ``path`` depth-first, capped at ``max_entries``/``max_depth``."""
     max_entries = int(args.get("max_entries", 2000))
     max_depth = int(args.get("max_depth", 12))
     fd, prefix = _open_scope(root, str(args.get("path", ".")))
@@ -251,6 +255,7 @@ def op_tree(root: str, args: dict[str, Any]) -> dict[str, Any]:
     truncated = False
 
     def visit(dfd: int, rel: str, depth: int) -> None:
+        """Recursively append ``dfd``'s entries to ``entries``, stopping once limits are hit."""
         nonlocal truncated
         if truncated:
             return
@@ -298,14 +303,18 @@ def op_tree(root: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 class _GrepState:
+    """Mutable counters shared by ``op_grep``'s nested ``scan_file``/``visit`` closures."""
+
     __slots__ = ("scanned", "truncated")
 
     def __init__(self) -> None:
+        """Start with no files scanned and no truncation."""
         self.scanned = 0
         self.truncated = False
 
 
 def op_grep(root: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Regex-search text files under ``path``, capped at ``max_matches``; skips binaries."""
     flags = re.IGNORECASE if args.get("ignore_case") else 0
     try:
         pattern = re.compile(str(args["pattern"]), flags)
@@ -317,6 +326,7 @@ def op_grep(root: str, args: dict[str, Any]) -> dict[str, Any]:
     state = _GrepState()
 
     def scan_file(dfd: int, name: str, display: str) -> None:
+        """Grep one file, appending matches (or setting ``state.truncated`` at the cap)."""
         try:
             fd = open_file(dfd, name)
         except GuestError:
@@ -338,6 +348,7 @@ def op_grep(root: str, args: dict[str, Any]) -> dict[str, Any]:
                 matches.append({"file": display, "line": lineno, "text": line[:GREP_LINE_CHARS]})
 
     def visit(dfd: int, rel: str) -> None:
+        """Recursively grep ``dfd``'s files, stopping early once ``state.truncated`` is set."""
         try:
             with os.scandir(dfd) as it:
                 children = sorted(it, key=lambda e: e.name)
@@ -397,18 +408,24 @@ _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 class Hunk:
+    """One ``@@ ... @@`` block of a unified diff: its line offsets plus tagged lines."""
+
     __slots__ = ("lines", "new_start", "old_start")
 
     def __init__(self, old_start: int, new_start: int) -> None:
+        """Start an empty hunk at the given 1-based old/new line numbers."""
         self.old_start = old_start
         self.new_start = new_start
         self.lines: list[tuple[str, str]] = []  # (tag, text-with-newline-or-not)
 
 
 class FilePatch:
+    """A parsed per-file diff entry: target path, new/delete flags, and its :class:`Hunk` list."""
+
     __slots__ = ("hunks", "is_delete", "is_new", "path")
 
     def __init__(self, path: str, is_new: bool, is_delete: bool) -> None:
+        """Start a patch for ``path`` with no hunks yet."""
         self.path = path
         self.is_new = is_new
         self.is_delete = is_delete
@@ -520,6 +537,8 @@ def _find_hunk(src: list[str], old_seg: list[str], guess: int, lo: int) -> int:
 
 
 def apply_hunks(original: str, hunks: list[Hunk], path: str) -> str:
+    """Apply ``hunks`` to ``original`` in order; raises :class:`GuestError` if context does not
+    match."""
     src = original.splitlines(keepends=True)
     out: list[str] = []
     cursor = 0  # index in src already copied into out
@@ -561,6 +580,7 @@ def _read_text_at(root: str, parts: list[str]) -> str | None:
 
 
 def _write_text_at(root: str, parts: list[str], text: str, *, create: bool) -> None:
+    """Write ``text`` to the confined path, creating parent dirs when ``create`` is set."""
     dir_fd = open_dir(None, root)
     try:
         for part in parts[:-1]:
@@ -593,6 +613,7 @@ def _write_text_at(root: str, parts: list[str], text: str, *, create: bool) -> N
 
 
 def _unlink_at(root: str, parts: list[str]) -> None:
+    """Remove the file at the confined path."""
     dir_fd, leaf = walk_to_parent(root, parts)
     try:
         assert leaf is not None
@@ -650,6 +671,7 @@ OPS = {"read": op_read, "tree": op_tree, "grep": op_grep}
 
 
 def main(argv: list[str], root: str = WORKSPACE, stdin: Any = None) -> int:
+    """Dispatch ``argv[0]`` (``read``/``tree``/``grep``/``apply``) and print a JSON result."""
     if len(argv) < 1:
         sys.stdout.write(json.dumps({"ok": False, "error": "usage: <op> [json-args]"}))
         return 2

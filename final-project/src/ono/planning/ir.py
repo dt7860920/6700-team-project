@@ -48,17 +48,20 @@ class Expr:
 
     @property
     def callee(self) -> Expr | None:
+        """The function expression of a ``call``/``new``, or ``None``."""
         if self.kind in ("call", "new") and self.children:
             return self.children[0]
         return None
 
     @property
     def args(self) -> tuple[Expr, ...]:
+        """Positional arguments of a ``call``/``new`` (``children`` minus the callee)."""
         if self.kind in ("call", "new"):
             return self.children[1:]
         return ()
 
     def kwarg(self, key: str) -> Expr | None:
+        """The value passed for keyword argument ``key``, or ``None``."""
         for name, value in self.kwargs:
             if name == key:
                 return value
@@ -86,6 +89,7 @@ def chain(e: Expr) -> str:
 
 
 def last_segment(path: str) -> str:
+    """The final ``.``-separated component of ``path`` (``""`` if ``path`` is empty)."""
     return path.rsplit(".", 1)[-1] if path else ""
 
 
@@ -147,6 +151,7 @@ class EntryPoint:
 
     @property
     def label(self) -> str:
+        """Format as ``detail -> file:line function()``."""
         return f"{self.detail} -> {self.file}:{self.line} {self.function}()"
 
 
@@ -172,12 +177,15 @@ class Function:
 
     @property
     def label(self) -> str:
+        """Format as ``file:start name()``."""
         return f"{self.file}:{self.start} {self.name}()"
 
     def contains(self, line: int) -> bool:
+        """Whether ``line`` falls within this function's ``[start, end]`` range."""
         return self.start <= line <= self.end
 
     def nearest_entry(self) -> EntryPoint | None:
+        """This function's ``entry``, or the nearest enclosing parent's, walking up closures."""
         fn: Function | None = self
         while fn is not None:
             if fn.entry is not None:

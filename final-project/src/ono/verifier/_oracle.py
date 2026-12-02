@@ -129,6 +129,7 @@ class _State:
     """Everything a hook needs: the canary, the sink to match, the hits so far."""
 
     def __init__(self, config: dict[str, Any], root: str) -> None:
+        """Parse the oracle config into the canary/sink-location fields and an empty hit log."""
         # ``canary`` is the full value the PoC injects (with any metacharacter probe); the
         # alphanumeric ``core`` is what survives transport and is matched generically. The
         # escaping-sensitive hooks additionally require the full canary (probe intact).
@@ -216,6 +217,8 @@ class _State:
         return self._contains(value, self.canary, self.full_bytes)
 
     def _contains(self, value: Any, needle: str, needle_bytes: bytes) -> bool:
+        """Recursive membership check for ``needle``/``needle_bytes`` across str, bytes,
+        containers, and file-like objects."""
         try:
             if isinstance(value, str):
                 return needle in value
@@ -238,10 +241,12 @@ class _State:
 
 
 def _is_poc(rel: str) -> bool:
+    """Is ``rel`` inside the PoC's own ``.ono/`` directory (not workspace code)?"""
     return rel.startswith(".ono/")
 
 
 def _preview(value: Any, canary: str) -> str:
+    """Stringify ``value``, redact the canary, and truncate it for a hit record."""
     try:
         if isinstance(value, (bytes, bytearray)):
             text = value.decode("utf-8", "replace")
@@ -260,7 +265,11 @@ def _preview(value: Any, canary: str) -> str:
 
 
 def _audit_hook(state: _State) -> Any:
+    """Build the ``sys.addaudithook`` callback that records each dangerous event against
+    ``state``."""
+
     def hook(event: str, args: tuple[Any, ...]) -> None:
+        """Route one interpreter audit event to the matching ``state.record`` call."""
         if not state.active:
             return
         try:
@@ -310,6 +319,7 @@ def _audit_hook(state: _State) -> Any:
 
 
 def _is_shell(executable: Any) -> bool:
+    """Is ``executable`` one of the known shell binaries, by basename?"""
     try:
         return os.path.basename(os.fsdecode(executable)) in SHELLS
     except Exception:
@@ -317,6 +327,8 @@ def _is_shell(executable: Any) -> bool:
 
 
 def _record_path(state: _State, kind: str, path: Any, *, mode: str = "r") -> None:
+    """Record CWE-22 (path traversal) and CWE-73 (file-path control) hits if ``path`` carries
+    the canary."""
     try:
         text = os.fsdecode(path) if isinstance(path, (bytes, os.PathLike)) else str(path)
     except Exception:
@@ -343,50 +355,68 @@ class _Proxy:
     """Delegates everything to the wrapped object; subclasses intercept a few methods."""
 
     def __init__(self, target: Any, state: _State) -> None:
+        """Store the wrapped ``target`` and shared ``state`` without going through
+        ``__setattr__``."""
         object.__setattr__(self, "_target", target)
         object.__setattr__(self, "_state", state)
 
     def __getattr__(self, name: str) -> Any:
+        """Fall through to the wrapped object for any attribute not intercepted here."""
         return getattr(object.__getattribute__(self, "_target"), name)
 
     def __setattr__(self, name: str, value: Any) -> None:
+        """Set the attribute on the wrapped object, not on the proxy."""
         setattr(object.__getattribute__(self, "_target"), name, value)
 
     def __enter__(self) -> Any:
+        """Enter the wrapped object's context manager, returning this proxy."""
         target = object.__getattribute__(self, "_target")
         target.__enter__()
         return self
 
     def __exit__(self, *exc: Any) -> Any:
+        """Exit the wrapped object's context manager."""
         return object.__getattribute__(self, "_target").__exit__(*exc)
 
     def __iter__(self) -> Any:
+        """Iterate over the wrapped object."""
         return iter(object.__getattribute__(self, "_target"))
 
 
 class _CursorProxy(_Proxy):
+    """Cursor wrapper that records a CWE-89 hit on every ``execute``/``executemany``/
+    ``executescript`` call."""
+
     def execute(self, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record whether ``sql`` carries the canary, then delegate to the real cursor."""
         self._state.record("CWE-89", "execute", sql, tainted=self._state.contains(sql))
         return self._target.execute(sql, *args, **kwargs)
 
     def executemany(self, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record whether ``sql`` carries the canary, then delegate to the real cursor."""
         self._state.record("CWE-89", "executemany", sql, tainted=self._state.contains(sql))
         return self._target.executemany(sql, *args, **kwargs)
 
     def executescript(self, sql: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record whether ``sql`` carries the canary, then delegate to the real cursor."""
         self._state.record("CWE-89", "executescript", sql, tainted=self._state.contains(sql))
         return self._target.executescript(sql, *args, **kwargs)
 
 
 class _ConnectionProxy(_CursorProxy):
+    """Connection wrapper whose ``cursor()`` returns a ``_CursorProxy`` so SQL hooks follow it."""
+
     def cursor(self, *args: Any, **kwargs: Any) -> Any:
+        """Wrap the real cursor in a ``_CursorProxy``."""
         return _CursorProxy(self._target.cursor(*args, **kwargs), self._state)
 
 
 def _wrap_connect(module: Any, state: _State) -> None:
+    """Replace ``module.connect`` with a version that wraps its result in a ``_ConnectionProxy``."""
     original = module.connect
 
     def connect(*args: Any, **kwargs: Any) -> Any:
+        """Call the real ``connect`` and wrap its result for SQL-injection hooking."""
         return _ConnectionProxy(original(*args, **kwargs), state)
 
     module.connect = connect
@@ -416,7 +446,10 @@ def _install_hooks(state: _State) -> list[str]:
             original = getattr(pickle, fn_name)
 
             def make(orig: Any, label: str) -> Any:
+                """Build a ``pickle.loads``/``pickle.load`` wrapper labelled ``label``."""
+
                 def wrapper(data: Any, *args: Any, **kwargs: Any) -> Any:
+                    """Record a CWE-502 hit if ``data`` carries the canary, then call ``orig``."""
                     state.record("CWE-502", label, data, tainted=state.contains(data))
                     return orig(data, *args, **kwargs)
 
@@ -433,6 +466,7 @@ def _install_hooks(state: _State) -> list[str]:
         original_marshal = marshal.loads
 
         def marshal_loads(data: Any, *args: Any, **kwargs: Any) -> Any:
+            """Record a CWE-502 hit if ``data`` carries the canary, then call the real ``loads``."""
             state.record("CWE-502", "marshal.loads", data, tainted=state.contains(data))
             return original_marshal(data, *args, **kwargs)
 
@@ -448,6 +482,7 @@ def _install_hooks(state: _State) -> list[str]:
         safe = {getattr(yaml, n, None) for n in ("SafeLoader", "CSafeLoader", "BaseLoader")}
 
         def yaml_load(stream: Any, Loader: Any = None, *args: Any, **kwargs: Any) -> Any:  # noqa: N803
+            """Record a CWE-502 hit for unsafe loaders carrying the canary, then load normally."""
             unsafe = Loader is None or Loader not in safe
             state.record("CWE-502", "yaml.load", stream, tainted=unsafe and state.contains(stream))
             if Loader is None:
@@ -479,6 +514,7 @@ _NOSQL_JS_OPS = ("$where", "$expr", "$function", "$accumulator", "$code")
 
 
 def _install_framework_hooks(state: _State, installed: list[str]) -> None:
+    """Install every optional framework/library sink hook, skipping any whose library is absent."""
     for installer in (
         _hook_templates,
         _hook_xpath,
@@ -503,6 +539,7 @@ def _hook_templates(state: _State, installed: list[str]) -> None:
         original = env_cls.from_string
 
         def from_string(self: Any, source: Any, *args: Any, **kwargs: Any) -> Any:
+            """Record a CWE-1336 hit if the Jinja2 template ``source`` carries the canary."""
             state.record("CWE-1336", "jinja2.from_string", source, tainted=state.contains(source))
             return original(self, source, *args, **kwargs)
 
@@ -516,6 +553,7 @@ def _hook_templates(state: _State, installed: list[str]) -> None:
         original_init = mako_template.Template.__init__
 
         def init(self: Any, *args: Any, **kwargs: Any) -> None:
+            """Record a CWE-1336 hit if the Mako template text carries the canary."""
             text = kwargs.get("text")
             if text is None and args and isinstance(args[0], str):
                 text = args[0]
@@ -556,7 +594,10 @@ def _hook_xpath(state: _State, installed: list[str]) -> None:
 
 
 def _xpath_wrapper(state: _State, original: Any, label: str) -> Any:
+    """Wrap an XPath lookup/compile function to record a CWE-643 hit on its expression argument."""
+
     def wrapper(first: Any, *args: Any, **kwargs: Any) -> Any:
+        """Check the XPath expression for the canary, then call through to ``original``."""
         # ElementPath.<fn>(elem, path, ...): the expression is the SECOND positional;
         # lxml.XPath(expr, ...): it is the first. Inspect whichever carries the canary.
         expr = args[0] if label.startswith("ElementTree.") and args else first
@@ -574,6 +615,7 @@ def _hook_ldap(state: _State, installed: list[str]) -> None:
         original = ldap3.Connection.search
 
         def search(self: Any, search_base: Any, search_filter: Any, *a: Any, **k: Any) -> Any:
+            """Record a CWE-90 hit on ``search_filter``, then call the real ``ldap3`` search."""
             state.record(
                 "CWE-90", "ldap3.search", search_filter, tainted=state.contains_full(search_filter)
             )
@@ -597,7 +639,10 @@ def _hook_ldap(state: _State, installed: list[str]) -> None:
 
 
 def _ldap_wrapper(state: _State, original: Any, label: str) -> Any:
+    """Wrap an LDAP search method to record a CWE-90 hit on its filter string."""
+
     def wrapper(self: Any, base: Any, scope: Any, filterstr: Any = "", *a: Any, **k: Any) -> Any:
+        """Check ``filterstr`` for the canary (probe intact), then call through to ``original``."""
         state.record("CWE-90", label, filterstr, tainted=state.contains_full(filterstr))
         return original(self, base, scope, filterstr, *a, **k)
 
@@ -629,7 +674,10 @@ def _hook_nosql(state: _State, installed: list[str]) -> None:
 
 
 def _nosql_wrapper(state: _State, original: Any, label: str) -> Any:
+    """Wrap a pymongo ``Collection`` method to record a CWE-943 hit on its query argument."""
+
     def wrapper(self: Any, query: Any = None, *a: Any, **k: Any) -> Any:
+        """Check ``query`` for operator-injection taint, then call through to ``original``."""
         state.record("CWE-943", label, query, tainted=_nosql_tainted(state, query))
         return original(self, query, *a, **k)
 
@@ -675,6 +723,7 @@ def _hook_xxe(state: _State, installed: list[str]) -> None:
         original_parse_string = minidom.parseString
 
         def parse_string(string: Any, *a: Any, **k: Any) -> Any:
+            """Record a CWE-611 hit if ``string`` carries a tainted DTD, then parse normally."""
             dangerous = _xxe_source_dangerous(state, string)
             state.record("CWE-611", "minidom.parseString", string, tainted=dangerous)
             return original_parse_string(string, *a, **k)
@@ -686,7 +735,10 @@ def _hook_xxe(state: _State, installed: list[str]) -> None:
 
 
 def _xxe_wrapper(state: _State, original: Any, label: str) -> Any:
+    """Wrap an XML-parsing function to record a CWE-611 hit when a tainted DTD is resolved."""
+
     def wrapper(source: Any, *args: Any, **kwargs: Any) -> Any:
+        """Check ``source`` for a dangerous DTD plus an entity-resolving parser, then parse."""
         parser = kwargs.get("parser")
         if parser is None and args:
             parser = args[0]
@@ -700,6 +752,7 @@ def _xxe_wrapper(state: _State, original: Any, label: str) -> Any:
 
 
 def _xxe_source_dangerous(state: _State, source: Any) -> bool:
+    """Does ``source`` carry the canary AND a ``<!DOCTYPE``/``<!ENTITY`` marker?"""
     if not state.contains(source):
         return False
     try:
@@ -730,6 +783,7 @@ def _hook_redirect(state: _State, installed: list[str]) -> None:
         original = werkzeug_utils.redirect
 
         def redirect(location: Any, *a: Any, **k: Any) -> Any:
+            """Record a CWE-601 hit if ``location`` is an external tainted target, then redirect."""
             state.record(
                 "CWE-601", "werkzeug.redirect", location, tainted=_redirect_tainted(state, location)
             )
@@ -762,10 +816,12 @@ def _hook_redirect(state: _State, installed: list[str]) -> None:
 
 
 def _redirect_tainted(state: _State, location: Any) -> bool:
+    """Does ``location`` carry the canary and look like an external (off-site) URL?"""
     return state.contains(location) and _looks_external(location)
 
 
 def _looks_external(location: Any) -> bool:
+    """Does ``location`` start with a URL scheme or ``//`` (i.e. point off-site)?"""
     try:
         if isinstance(location, (bytes, os.PathLike)):
             text = os.fsdecode(location)
@@ -787,6 +843,7 @@ def _hook_response(state: _State, installed: list[str]) -> None:
         original = wrappers.Response.__init__
 
         def init(self: Any, response: Any = None, *a: Any, **k: Any) -> None:
+            """Record a CWE-79 hit if the HTML response body carries the canary unescaped."""
             mimetype = k.get("mimetype") or k.get("content_type")
             if state.contains_full(response) and not _is_non_html(mimetype):
                 state.record("CWE-79", "werkzeug.Response", response, tainted=True)
@@ -801,6 +858,7 @@ def _hook_response(state: _State, installed: list[str]) -> None:
 
 
 def _is_non_html(mimetype: Any) -> bool:
+    """Is ``mimetype`` a non-HTML type (JSON/plain/octet-stream) where escaping is moot?"""
     if not isinstance(mimetype, str):
         return False
     lowered = mimetype.lower()
@@ -831,6 +889,7 @@ def _hook_class_init(
         predicate = tainted or (lambda value: state.contains(value))
 
         def init(self: Any, *args: Any, **kwargs: Any) -> None:
+            """Record a hit on the ``arg_index``-th positional, then call the real ``__init__``."""
             if len(args) > arg_index:
                 value = args[arg_index]
                 state.record(cwe, label, value, tainted=bool(predicate(value)))
@@ -901,6 +960,7 @@ def run_oracle(config: dict[str, Any], root: str) -> dict[str, Any]:
 
 
 def main(argv: list[str], root: str | None = None) -> int:
+    """CLI entry point: parse the JSON config from ``argv[0]``, run the oracle, print the result."""
     if len(argv) < 1:
         sys.stdout.write(RESULT_MARKER + json.dumps({"ok": False, "error": "usage: <json>"}) + "\n")
         return 2

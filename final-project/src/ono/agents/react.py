@@ -39,6 +39,8 @@ ReactStatus = Literal["done", "exhausted", "timeout"]
 
 @dataclass(slots=True)
 class ReactOutcome[T]:
+    """The result of a bounded ReAct loop: an accepted answer, or why there is none."""
+
     status: ReactStatus
     answer: T | None
     reason: str
@@ -68,6 +70,7 @@ def run_react[T](
     terminal = {t.name for t in definition.tools if t.terminal}
 
     def done(status: ReactStatus, reason: str, answer: T | None = None) -> ReactOutcome[T]:
+        """Finish the trajectory and wrap the loop's result as a :class:`ReactOutcome`."""
         trajectory.finish(status if answer is None else "submitted")
         return ReactOutcome(status, answer, reason, trajectory)
 

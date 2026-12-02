@@ -21,6 +21,7 @@ class ScanBusyError(RuntimeError):
     """
 
     def __init__(self, active: int, queued: int, max_active: int, max_queued: int) -> None:
+        """Build the 429 message and record the pool's current occupancy."""
         super().__init__(
             f"ONO is busy: {active} scan(s) running and {queued} queued "
             f"(limits: MAX_ACTIVE_SCANS={max_active}, MAX_QUEUED_SCANS={max_queued}). "
