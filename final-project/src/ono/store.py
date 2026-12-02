@@ -16,6 +16,7 @@ results) while the API and UI read them, so every mutation goes through
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import Protocol
 
 from ono.models import Finding, Scan
+
+log = logging.getLogger(__name__)
 
 
 class ScanStore(Protocol):
@@ -148,6 +151,45 @@ class InMemoryScanStore:
             return sum(1 for s in self._scans.values() if s.owner == owner)
 
 
+def _migration_1_initial(conn: sqlite3.Connection) -> None:
+    """Create the scan and finding tables and the findings-by-scan index."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS scans (
+            scan_id TEXT PRIMARY KEY,
+            created_at REAL NOT NULL,
+            owner TEXT NOT NULL DEFAULT '',
+            data TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS findings (
+            finding_id TEXT PRIMARY KEY,
+            scan_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS findings_by_scan ON findings(scan_id, ordinal);
+        """
+    )
+
+
+def _migration_2_owner(conn: sqlite3.Connection) -> None:
+    """Add ``scans.owner`` for per-owner access control on a database created before the
+    column existed (issue #114 follow-up); a no-op once the column is present."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)")}
+    if "owner" not in columns:
+        conn.execute("ALTER TABLE scans ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+
+
+# Ordered, numbered schema migrations: ``(version, name, apply)``. :meth:`SqliteScanStore.
+# _run_migrations` applies each exactly once, gated by ``PRAGMA user_version``. Append new
+# steps; never edit a shipped one, and keep them additive (expand-only) so an older release
+# can still read the database (split a breaking change into expand/contract across releases).
+_MIGRATIONS: list[tuple[int, str, Callable[[sqlite3.Connection], None]]] = [
+    (1, "create scans + findings tables", _migration_1_initial),
+    (2, "add scans.owner for per-owner access control", _migration_2_owner),
+]
+
+
 class SqliteScanStore:
     """Durable single-file store (stdlib sqlite3). Survives restarts; thread-safe.
 
@@ -164,29 +206,53 @@ class SqliteScanStore:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._run_migrations()
+
+    def _run_migrations(self) -> None:
+        """Bring the schema up to date by applying each pending numbered migration once.
+
+        ``PRAGMA user_version`` records the highest migration already applied, so every
+        migration in :data:`_MIGRATIONS` runs exactly once per database and a redeploy that
+        introduces a new one applies only that step. A database that already holds data is
+        snapshotted first (:meth:`_backup_before_migrate`) so a failed migration is
+        recoverable. Migrations here are additive (expand-only); a change that would break a
+        rollback must be split into expand and contract steps across two releases.
+        """
         with self._conn:
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS scans (
-                    scan_id TEXT PRIMARY KEY,
-                    created_at REAL NOT NULL,
-                    owner TEXT NOT NULL DEFAULT '',
-                    data TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS findings (
-                    finding_id TEXT PRIMARY KEY,
-                    scan_id TEXT NOT NULL,
-                    ordinal INTEGER NOT NULL,
-                    data TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS findings_by_scan ON findings(scan_id, ordinal);
-                """
-            )
-            # Additive schema ensure for databases created before per-owner access control
-            # (issue #114 follow-up): add the ``owner`` column in place rather than migrating.
-            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(scans)")}
-            if "owner" not in columns:
-                self._conn.execute("ALTER TABLE scans ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+            current = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        pending = [m for m in _MIGRATIONS if m[0] > current]
+        if not pending:
+            return
+        self._backup_before_migrate(current)
+        for version, name, apply in pending:
+            with self._conn:
+                apply(self._conn)
+                self._conn.execute(f"PRAGMA user_version = {version}")
+            log.info("store: applied migration %d (%s)", version, name)
+
+    def _backup_before_migrate(self, from_version: int) -> None:
+        """Snapshot a non-empty database beside itself before the first schema change.
+
+        Uses SQLite's online ``.backup`` (never a raw file copy, which can tear a live
+        write). No-op for an in-memory store or a database with no ``scans`` rows to protect
+        (a brand-new file has nothing to lose). Never fails the migration: a backup error is
+        logged and the migration proceeds, since the alternative is a store that cannot start.
+        """
+        if self.path == ":memory:":
+            return
+        try:
+            has_scans = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scans' LIMIT 1"
+            ).fetchone()
+            if not has_scans or not self._conn.execute("SELECT 1 FROM scans LIMIT 1").fetchone():
+                return
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+            dest = f"{self.path}.pre-migrate-v{from_version}-{stamp}"
+            with sqlite3.connect(dest) as backup:
+                self._conn.backup(backup)
+            log.info("store: backed up to %s before migrating from v%d", dest, from_version)
+        except sqlite3.Error as exc:  # pragma: no cover - defensive
+            log.warning("store: pre-migration backup failed (%s); migrating anyway", exc)
 
     def close(self) -> None:
         with self._lock:

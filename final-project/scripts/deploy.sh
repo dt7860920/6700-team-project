@@ -27,7 +27,8 @@
 #      On failure it exits non-zero WITHOUT recording a success; re-run with the previous
 #      digest from deploy.log to roll back.
 #
-# It never builds an image (CI does that) and never touches the scan database (see backup.sh).
+# It never builds an image (CI does that). It snapshots the scan store (SQLite .backup) before
+# swapping the image so a bad release is recoverable; backup.sh remains the full off-instance backup.
 #
 # Requirements: docker + docker compose, a populated .env (EXECUTOR_TOKEN etc.), and `curl`.
 # Environment overrides:
@@ -70,6 +71,18 @@ if [[ -z "$digest" ]]; then
   digest="$ref"
 fi
 echo "deploy: resolved digest $digest"
+
+# Snapshot the durable scan store before swapping the image, so a bad release is recoverable.
+# Best-effort and never blocks a deploy: uses SQLite's online .backup via the still-running app
+# container (the DB lives on the ono_data volume); skipped cleanly for an in-memory store or a
+# first deploy with no running app. (backup.sh is the full off-instance backup; this is the
+# inline pre-swap safety net the deploy owns.)
+bts="$(date -u +%Y%m%dT%H%M%SZ)"
+if "${compose[@]}" exec -T app sqlite3 /data/scans.sqlite3 ".backup /data/pre-deploy-$bts.sqlite3" >/dev/null 2>&1; then
+  echo "deploy: snapshotted the scan store to /data/pre-deploy-$bts.sqlite3 before the swap"
+else
+  echo "deploy: pre-deploy DB snapshot skipped (no running app, or an in-memory store)"
+fi
 
 echo "deploy: tagging as ono:prototype and starting the stack"
 docker tag "$ref" ono:prototype

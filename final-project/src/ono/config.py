@@ -83,7 +83,13 @@ class Settings(BaseSettings):
     )
     model_name: str = Field(
         default="Qwen/Qwen2.5-Coder-7B-Instruct",
-        description="Model identifier used by the local/service backends (informational for mock).",
+        description=(
+            "Model identifier used by the local/service backends (informational for mock). This "
+            "is the model's pinned revision for reproducibility: name a specific, immutable tag "
+            "(e.g. 'qwen2.5-coder:14b', not a floating ':latest') so answers do not drift when "
+            "the served weights change under a moving tag. There is no separate weights hash to "
+            "pin for a self-hosted model; the served tag plus model_service_url is its identity."
+        ),
     )
     model_service_url: str | None = Field(
         default=None,
