@@ -23,7 +23,16 @@ plugin) and the repository at `~/6700-team-project/final-project`.
 | Host user | `exouser` |
 | Floating IP | `149.165.155.0` (was `149.165.155.0`; look it up in [Exosphere](https://jetstream2.exosphere.app) if it changed again) |
 | Repo path | `~/6700-team-project/final-project` |
-| Live UI | `https://149.165.155.0/ui/` (Caddy TLS; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
+| Live UI | `https://149.165.155.0.sslip.io/ui/` (Caddy TLS with a publicly-trusted Let's Encrypt cert for the sslip.io name — no browser warning) |
+
+> **Browser-trusted HTTPS on a bare IP.** A self-signed cert (`ONO_TLS_MODE=internal`)
+> is rejected by modern browsers on a raw IP (no `serverAuth` cert they will accept over
+> TLS 1.3). To get a real, warning-free Let's Encrypt cert without owning a DNS name, use
+> the IP's sslip.io hostname, which resolves to the IP: set in `.env`
+> `ONO_DOMAIN=149.165.155.0.sslip.io` and `ONO_TLS_MODE=<your-acme-email>`, then
+> `docker compose up -d`. Caddy completes the ACME challenge on port 80/443 and serves a
+> publicly-trusted cert. The app is then at **https://149.165.155.0.sslip.io/**. SSH still
+> uses the bare IP.
 | Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:14b` (the committed `.env.example.service` ships `:7b` as a lighter default; the instance's `.env` sets `MODEL_NAME=qwen2.5-coder:14b` on its A100 — swapping the model is a one-line `.env` change) |
 
 > **Verified on the live instance (2026-12-01).** The Jetstream2 instance runs this
