@@ -347,6 +347,21 @@ def test_give_up_when_no_poc_reaches_the_sink(workspace: Path) -> None:
     assert v.attempts == settings.max_verifier_retries
 
 
+def test_unsupported_python_preserves_findings_without_opening_sandbox(tmp_path: Path) -> None:
+    (tmp_path / ".python-version").write_text("2.7.18\n")
+    finding = _finding(file="app.py", line=1, cwe="CWE-89")
+    model = ScriptedModel()
+    verifier, executor = _verifier(_settings(tmp_path), model)
+    messages: list[str] = []
+
+    report = verifier.verify("scn_v", tmp_path, [finding], progress=messages.append)
+
+    assert report.findings == [finding]
+    assert report.stopped_early == "the executor does not support Python 2.7"
+    assert report.stopped_early in messages[-1]
+    assert executor.runtimes == [] and model.n_calls == 0
+
+
 def test_unsupported_language_skips_the_oracle_without_claiming_proof(workspace: Path) -> None:
     """A language no oracle instruments (Ruby here) stays an honest, unconditional skip -
     unlike JS/TS and PHP, which now have real oracles (see the test right below)."""

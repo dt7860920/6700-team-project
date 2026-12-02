@@ -369,6 +369,8 @@ def plan_pyproject(path: str) -> tuple[list[str] | None, list[InstallSet], list[
     data = _toml(path)
     warnings: list[str] = []
     if data is None:
+        if _tomllib is None:
+            return None, [], ["pyproject.toml: this builder has no TOML parser"]
         return None, [], [f"{os.path.basename(path)}: not valid TOML (ignored)"]
     secondary: list[InstallSet] = []
     primary: list[str] | None = None
@@ -881,6 +883,11 @@ class Build:
         if not self.manifests:
             return self.result(started, status="skipped")
 
+        if _tomllib is None:
+            for rel in self.manifests:
+                if os.path.basename(rel) == "Pipfile":
+                    self.failed.append(f"{rel} (this builder has no TOML parser)")
+
         if node_manifest is not None:
             self._install_node(node_manifest)
 
@@ -905,8 +912,8 @@ class Build:
                 root_sets.insert(0, InstallSet(label, args=reqs, requirements=reqs, primary=True))
         all_sets = near_sets + root_sets
         if not all_sets and node_manifest is None:
-            self.error = "no installable dependency declaration found in " + ", ".join(
-                self.manifests
+            self.error = "; ".join(self.failed) or (
+                "no installable dependency declaration found in " + ", ".join(self.manifests)
             )
             return self.result(started, status="failed")
         # Era-correct resolution (uv only): date the app by its newest exact pin and resolve

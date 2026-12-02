@@ -581,6 +581,27 @@ def _build_config(src: Path, site: Path, **extra: Any) -> dict[str, Any]:
     return {"src": str(src), "site": str(site), "max_bytes": 10_000, "timeout_s": 30, **extra}
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_builder_reports_unread_pipfile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mixed: bool
+) -> None:
+    monkeypatch.setattr(_builder, "_tomllib", None)
+    (tmp_path / "Pipfile").write_text('[packages]\nrequests = "==2.31.0"\n')
+    if mixed:
+        (tmp_path / "requirements.txt").write_text("example\n")
+    site = tmp_path / "site"
+    site.mkdir()
+
+    result = Build(_build_config(tmp_path, site), FakePip(site)).run()
+
+    assert result["failed"] == ["Pipfile (this builder has no TOML parser)"]
+    if mixed:
+        assert result["status"] == "provisioned"
+        assert result["installed_from"] == ["requirements.txt"]
+    else:
+        assert result["status"] == "failed" and "no TOML parser" in result["error"]
+
+
 def test_npm_installs_skip_dev_dependencies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -53,7 +53,7 @@ from ono.executor.client import (
     ExecutorUnavailableError,
     SandboxNotFoundError,
 )
-from ono.executor.models import ProvisionResult
+from ono.executor.models import RUNTIME_PATTERN, ProvisionResult
 from ono.learning.harvest import harvest_report
 from ono.learning.memory import KnowledgeMemory
 from ono.models import Finding, Verification, VerificationCheck
@@ -267,6 +267,10 @@ class GradedVerifier:
             # The target's own Python, so its pins build and import (see python_version.py).
             version = target_python(workspace, era=self.settings.verifier_python_era)
             runtime = f"python{version}" if version else "python"
+            if not re.fullmatch(RUNTIME_PATTERN, runtime):
+                report.stopped_early = f"the executor does not support Python {version}"
+                report_progress(f"Skipping verification because {report.stopped_early}")
+                return report
         report_progress(f"Opening the verifier sandbox for {total} finding(s) ({runtime} jail)")
         # Group findings by the dependency manifest NEAREST each sink, then provision + verify
         # one group at a time. A repo that bundles several independent apps (each with its own
