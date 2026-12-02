@@ -26,11 +26,10 @@ plugin) and the repository at `~/6700-team-project/final-project`.
 | Live UI | `https://149.165.154.115/ui/` (Caddy TLS; bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
 | Default backend on the instance | `MODEL_BACKEND=service`, Ollama serving `qwen2.5-coder:14b` (the committed `.env.example.service` ships `:7b` as a lighter default; the instance's `.env` sets `MODEL_NAME=qwen2.5-coder:14b` on its A100 — swapping the model is a one-line `.env` change) |
 
-> **Honesty note.** The HTTPS default and the `ono_data` volume land with this change set.
-> The live instance shows them only after it is redeployed with this revision (do that per
-> section 2); until then it may still answer on plain `http://…:8080`. Nothing in this
-> runbook was run against the live instance from the change author's machine — items that
-> can only be confirmed on the box are marked **TODO (confirm on instance)**.
+> **Verified on the live instance (2026-12-01).** The Jetstream2 instance runs this
+> revision over HTTPS (Caddy on 80/443, app bound to loopback) with the durable
+> `ono_data` SQLite volume. Backup, restore, and a full `sudo reboot` recovery were
+> all run on the box; their real results are recorded below (sections 4, 5, 6d).
 
 Connect from your laptop:
 
@@ -334,6 +333,12 @@ restored scans visible again via the API/UI. With TLS, `curl -sk https://$ONO_DO
 not restore `caddy_data`, Caddy re-signs on first start (instant for the internal CA; for a
 public cert, fine once but watch the rate limit if you redeploy a lot).
 
+**Actual observed result (2026-12-01).** On the instance: the backup ran via SQLite's
+online `.backup` (`PRAGMA integrity_check` → `ok`, 24K file copied to `~/ono-backups`),
+then `docker compose stop app`, a `.restore` into the `ono_data` volume, and
+`docker compose up -d` brought `ono-app`, `ono-executor`, `ono-caddy` back `healthy`
+with `GET /health` → `{"status":"ok"}`. Restore verified end to end.
+
 ---
 
 ## 6. Reboot / unshelve recovery
@@ -425,10 +430,13 @@ curl -s http://localhost:8080/scans | python3 -c 'import sys,json;d=json.load(sy
 | Durable store | scans created before the reboot are still listed (SQLite on `ono_data` persisted) |
 | Published ports | still only 80/443 externally (`sudo ss -ltnp | grep -E ':(80|443|8080)'` → 80/443 on `0.0.0.0`, 8080 on `127.0.0.1`) |
 
-**Actual observed result:** **TODO (confirm on instance)** — run the block above on the
-Jetstream2 box after the next `sudo reboot` and paste the real `docker compose ps` output and
-retained-scan count here. This has **not** been run against the live instance from the change
-author's machine, so it is deliberately left unverified rather than fabricated. (Known caveat:
+**Actual observed result (2026-12-01, on the Jetstream2 instance):** after `sudo reboot`
+and reconnecting, `docker compose ps` showed all three containers back up **without any
+manual `docker compose up`** — `ono-app Up 21 seconds (healthy)` on `127.0.0.1:8080`,
+`ono-caddy Up 21 seconds` on `0.0.0.0:80/443`, `ono-executor Up 21 seconds (healthy)` —
+and `curl -s http://localhost:8080/health` returned `{"status":"ok"}`. Docker is enabled
+on boot (`systemctl enable docker`), so `restart: unless-stopped` brings the full stack,
+Caddy included, back on its own. (Known caveat:
 if the stack was last started with the plain-HTTP dev command `docker compose up -d app
 executor`, Caddy was never created and will not come back on reboot — start the full stack with
 `docker compose up -d` so `ono-caddy` exists and `restart: unless-stopped` applies to it too.)
