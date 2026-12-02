@@ -7,8 +7,8 @@ Team: Sazan Khalid · Kenedy Ducheine · Junyi Tang · Jeffrey Pinarchick
 
 | | |
 |---|---|
-| Live app (Jetstream2) | [https://149.165.154.115/ui/](https://149.165.154.115/ui/), running the `service` backend with `qwen2.5-coder:7b` (HTTPS via Caddy; the bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
-| API docs (OpenAPI) | [https://149.165.154.115/docs](https://149.165.154.115/docs) |
+| Live app (Jetstream2) | [https://149.165.155.0/ui/](https://149.165.155.0/ui/), running the `service` backend with `qwen2.5-coder:7b` (HTTPS via Caddy; the bare IP uses Caddy's internal CA, so a browser warns once — accept it, or `curl -k`) |
+| API docs (OpenAPI) | [https://149.165.155.0/docs](https://149.165.155.0/docs) |
 | Repository | [`dt7860920/6700-team-project`](https://github.com/dt7860920/6700-team-project), in `final-project/` |
 | Design docs | [Project plan](docs/plan.md) · [Deliverable 2 write-up](docs/deliverable2.md) · [Access control and TLS](docs/auth.md) · [Executor deployment hardening](docs/executor-hardening.md) |
 
@@ -80,12 +80,12 @@ The image is based on `ghcr.io/astral-sh/uv:python3.13-bookworm-slim`, installs 
 
 ## Connect to the live instance
 
-The team instance runs on Jetstream2 as `exouser`, with the repo at `~/6700-team-project/final-project`. Its floating IP changed from `149.165.154.219` to `149.165.154.115` in November 2026. If the IP changes again, look it up in [Exosphere](https://jetstream2.exosphere.app).
+The team instance runs on Jetstream2 as `exouser`, with the repo at `~/6700-team-project/final-project`. Its floating IP has changed across the project (219 -> 115 -> 155.0); it is `149.165.155.0` as of the Dec 2026 unshelve. If the IP changes again, look it up in [Exosphere](https://jetstream2.exosphere.app).
 
 From your laptop:
 
 ```bash
-ssh exouser@149.165.154.115
+ssh exouser@149.165.155.0
 ```
 
 On the instance:
@@ -100,7 +100,7 @@ curl -s  http://localhost:8080/health   # the app on loopback (in-box only)
 docker compose logs -f app              # follow app logs; Ctrl-C to stop
 ```
 
-The UI is then at `https://149.165.154.115/ui/`. (Deploying the published image by digest instead
+The UI is then at `https://149.165.155.0/ui/`. (Deploying the published image by digest instead
 of building from source, and rollback, are in [docs/runbook.md](docs/runbook.md#2-deploy-a-new-version).)
 
 If `ssh` prints `REMOTE HOST IDENTIFICATION HAS CHANGED`, the instance was rebuilt or the IP now belongs to another VM. Check the instance and its IP in Exosphere first. Then remove the stale key with `ssh-keygen -R <old-ip>` and connect to the current IP.
