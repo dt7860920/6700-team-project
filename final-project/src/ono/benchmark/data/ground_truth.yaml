@@ -66,3 +66,18 @@ repos:
     expected:
       - {cwe: CWE-89,  location: "sqli",   note: "SQL injection"}
       - {cwe: CWE-327, location: "sqli",   note: "weak password hashing"}
+
+  - key: railsgoat
+    name: OWASP RailsGoat
+    language: ruby
+    source: "app/controllers, app/models (README + wiki tutorials)"
+    expected:
+      - {cwe: CWE-89,  location: "controllers/users_controller",    note: "SQLi: User.where(\"id = '#{params}'\")"}
+      - {cwe: CWE-78,  location: "models/benefits",                 note: "system(\"cp #{filename}\") command injection"}
+      - {cwe: CWE-502, location: "controllers/password_resets",     note: "Marshal.load of a request parameter"}
+      - {cwe: CWE-22,  location: "controllers/benefit_forms",       note: "send_file with a user-supplied path (+ constantize)"}
+      - {cwe: CWE-601, location: "controllers/sessions_controller", note: "open redirect after login"}
+      - {cwe: CWE-89,  location: "models/analytics",                note: "SQLi via select(col)"}
+      - {cwe: CWE-915, location: "controllers/users_controller",    note: "mass assignment"}
+      - {cwe: CWE-79,  location: "app/views",                       note: "XSS via html_safe / raw in views"}
+      - {cwe: CWE-352, location: "app/",                            note: "CSRF (forgery protection disabled)"}
