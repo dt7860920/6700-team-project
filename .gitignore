@@ -1,7 +1,5 @@
 .env
 .env.*
-!.env.example.local
-!.env.example.production
 __pycache__/
 *.py[cod]
 .DS_Store
@@ -10,4 +8,3 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
-!.env.example.*
