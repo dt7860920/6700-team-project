@@ -255,8 +255,8 @@ class SandboxOperationError(SandboxError):
 class JailConfig:
     """Everything the jail needs from settings, as plain values (easy to assert on in tests)."""
 
-    image: str = "python:3.13-slim"
-    image_node: str = "nikolaik/python-nodejs:python3.13-nodejs20-slim"
+    image: str = "python:3.11-slim"
+    image_node: str = "nikolaik/python-nodejs:python3.11-nodejs20-slim"
     """Selected instead of ``image`` for a scan with any JS/TS finding (``runtime="node"``);
     must have Python (the guest helper always runs ``python3``) PLUS ``node``/``npm``."""
     image_php: str = "ono-php-jail:local"
@@ -264,10 +264,10 @@ class JailConfig:
     have Python (the guest helper always runs ``python3``) PLUS ``php`` 8.x with the ``uopz``
     extension (the runtime oracle hooks PHP builtins through uopz). See
     ``docker/php-jail.Dockerfile`` and ``sandbox_image_php``."""
-    builder_image: str = "ghcr.io/astral-sh/uv:python3.13-bookworm"
+    builder_image: str = "ghcr.io/astral-sh/uv:python3.11-bookworm"
     """Image for the ephemeral dependency builder of a Python scan - a full toolchain + ``uv``,
     NOT the slim jail image (see ``builder_image_for`` / ``sandbox_builder_image``)."""
-    builder_image_node: str = "nikolaik/python-nodejs:python3.13-nodejs20"
+    builder_image_node: str = "nikolaik/python-nodejs:python3.11-nodejs20"
     """Image for the dependency builder of a JS/TS scan - the non-slim combined image, so
     node-gyp's toolchain is present (``sandbox_builder_image_node``)."""
     mem_mb: int = 1024

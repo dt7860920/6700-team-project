@@ -1,7 +1,7 @@
 """Prove-rate on the harder, realistic fixtures (offline oracle via :class:`LocalExecSandbox`,
 which runs the REAL ``_oracle.py`` under the host interpreter; the stdlib-only fixtures
 behave identically in the jail, and ``tests/test_verifier_fixtures_docker.py`` reruns the
-same cases against a genuine ``python:3.13-slim`` container).
+same cases against a genuine ``python:3.11-slim`` container).
 
 What these lock in:
 

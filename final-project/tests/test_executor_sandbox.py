@@ -347,9 +347,9 @@ def test_create_failure_tears_down_the_container(manager: SandboxManager, fake: 
 def test_create_pulls_missing_image_and_reports_pull_failure(
     manager: SandboxManager, fake: FakeDocker
 ) -> None:
-    fake.missing_images.add("python:3.13-slim")
+    fake.missing_images.add("python:3.11-slim")
     manager.create("scn_pull", FIXTURE_REPO)
-    assert fake.pulled == ["python:3.13-slim"]
+    assert fake.pulled == ["python:3.11-slim"]
     fake.pull_error = api_error(404, "manifest unknown")
     fresh = SandboxManager(JailConfig(image="nope:latest"), fake)
     fake.missing_images.add("nope:latest")

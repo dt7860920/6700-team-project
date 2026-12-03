@@ -1,7 +1,7 @@
 """REAL-JAIL integration test for the graded verifier (``pytest -m docker``).
 
 Only the model is scripted; everything else is real: a live Executor service, a genuine
-``python:3.13-slim`` jailed container holding the fixture app, the in-jail sink oracle
+``python:3.11-slim`` jailed container holding the fixture app, the in-jail sink oracle
 started with ``python3 -I``, the real unified-diff applier, and the egress-blocked network.
 It proves that ``verified=True`` / rung 4 is reached only when a read-only PoC really drove
 a canary into the flagged SQL sink inside the container and a patch then stopped it.

@@ -1,7 +1,7 @@
 """REAL-JAIL prove-rate on the harder fixtures (``pytest -m docker``).
 
 The same cases as :mod:`test_verifier_fixtures`, but run against a genuine
-``python:3.13-slim`` container through a live Executor: the stdlib-only apps import and run
+``python:3.11-slim`` container through a live Executor: the stdlib-only apps import and run
 inside the jail, the in-jail sink oracle (``python3 -I``) picks the canary, and a PoC counts
 only when that canary reaches the flagged sink's dangerous argument with the flagged line on
 the call stack. Only the model is scripted; the oracle, the container and the egress block

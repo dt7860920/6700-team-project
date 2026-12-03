@@ -2,7 +2,7 @@
 (``pytest -m docker``).
 
 Everything but the model is real: a live Executor, the hardened builder that installs the
-target's declared Flask into a ``python:3.13-slim`` network-none jail, and the in-jail sink
+target's declared Flask into a ``python:3.11-slim`` network-none jail, and the in-jail sink
 oracle started with ``python3 -I``. A family is proven only when the oracle's secret canary
 reaches that family's dangerous argument with the flagged line on the call stack.
 
