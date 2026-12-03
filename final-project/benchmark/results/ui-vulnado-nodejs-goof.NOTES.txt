@@ -1,0 +1,10 @@
+Vulnado and Node.js Goof: PDF-extracted UI scan results
+
+The JSON preserves all 5 Vulnado and 4 Node.js Goof findings from the supplied reports. All nine are unproven. This is a benchmark-compatible projection of the PDF fields, not a full raw API export. Missing IDs, raw patches and other absent fields were not invented. Original report filenames, hashes, timestamps, scan IDs, pinned reference source URLs and review notes are in the provenance JSON. Source PDFs are not bundled.
+
+The corresponding ground-truth entries in src/ono/benchmark/data/ground_truth.yaml were independently curated from pinned source and maintainer documentation. They are a conservative, non-exhaustive reference set: 5 Vulnado and 7 Goof vulnerabilities. Exact scanned app revisions and model names are absent from the PDFs, so version alignment is unconfirmed and recall is provisional. No new scans, dependency installs or exploit runs were performed. Ground truth is used only by the offline scorer.
+
+From final-project/:
+  uv run python -m ono.benchmark --results benchmark/results/ui-vulnado-nodejs-goof.json --verbose
+
+Preserve the reported CWE values when scoring. Missing script integrity, public subnet assignment and the Docker USER advisory remain in the results but are not automatically established application vulnerabilities. Unmatched results require review and are not automatically false positives. See provenance for the Markdown sanitization and inactive trace-path discrepancies.
