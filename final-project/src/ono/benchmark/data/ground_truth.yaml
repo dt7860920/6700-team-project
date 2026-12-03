@@ -103,3 +103,57 @@ repos:
       - {cwe: CWE-117,  location: "controllers/users.js",           note: "CRLF log injection at login"}
       - {cwe: CWE-73,   location: "graphql/schema.js",              note: "GraphQL arbitrary file write"}
       - {cwe: CWE-1321, location: "controllers/storage.js",         note: "prototype pollution via merge"}
+
+  # PDF-based scans; exact scanned app revisions are unknown (see provenance).
+  - key: vulnado
+    name: bbhunter/vulnado
+    language: java
+    source: https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/exercises/
+      ; pinned source references and scope in benchmark/results/ui-vulnado-nodejs-goof.provenance.json
+    expected:
+    - cwe: CWE-89
+      location: src/main/java/com/scalesec/vulnado/User.java
+      note: SQL injection in username lookup.
+    - cwe: CWE-79
+      location: client/index.html
+      note: Stored comment XSS through unescaped template output and an incomplete client
+        filter.
+    - cwe: CWE-918
+      location: src/main/java/com/scalesec/vulnado/LinkLister.java
+      note: Attacker-selected URL fetched by the links endpoint.
+    - cwe: CWE-78
+      location: src/main/java/com/scalesec/vulnado/Cowsay.java
+      note: User input concatenated into a command executed by a shell.
+    - cwe: CWE-328
+      location: src/main/java/com/scalesec/vulnado/Postgres.java
+      note: Weak MD5 hash used for passwords; password-specific classification CWE-916
+        also applies.
+  - key: nodejs-goof
+    name: snyk-labs/nodejs-goof
+    language: javascript
+    source: https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md
+      ; pinned source references and scope in benchmark/results/ui-vulnado-nodejs-goof.provenance.json
+    expected:
+    - cwe: CWE-79
+      location: views/admin.ejs
+      note: Reflected redirectPage value emitted into an HTML attribute without escaping.
+    - cwe: CWE-79
+      location: views/index.ejs
+      note: Todo Markdown rendered by marked 0.3.5, whose sanitization is bypassable
+        (CVE-2016-10531).
+    - cwe: CWE-943
+      location: routes/index.js
+      note: Unvalidated password object included in a MongoDB login query.
+    - cwe: CWE-601
+      location: routes/index.js
+      note: Login redirect accepts a destination supplied by the request.
+    - cwe: CWE-78
+      location: routes/index.js
+      note: User-controlled image URL concatenated into a child_process shell command.
+    - cwe: CWE-22
+      location: routes/index.js
+      note: Request-controlled view options allow a layout path outside the intended
+        template directory.
+    - cwe: CWE-798
+      location: app.js
+      note: Hardcoded session signing secret.

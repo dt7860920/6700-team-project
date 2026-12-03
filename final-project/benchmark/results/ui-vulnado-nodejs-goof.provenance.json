@@ -1,0 +1,165 @@
+{
+  "results_origin": "PDF-extracted benchmark projection; not the original complete API JSON",
+  "limitations": [
+    "Both original scan findings endpoints returned HTTP 404.",
+    "The PDFs omit ONO commit, scanned repository commit, exact model name, finding IDs, raw patches and some machine-readable fields. Omitted fields have not been invented.",
+    "All nine reported findings are retained, including potentially incorrect or advisory classifications; none is dynamically verified.",
+    "Ground truth was independently curated from pinned public source and maintainer documentation. It is a conservative, non-exhaustive reference set, not a runtime validation.",
+    "The scanned app revisions are unknown. Confirm them against the reference revisions before treating any recall measurement as final.",
+    "No dependency installations, app execution, exploit execution or new scans were performed."
+  ],
+  "apps": {
+    "vulnado": {
+      "repository": "bbhunter/vulnado",
+      "scan_id": "scn_7825c55073c8",
+      "status": "done",
+      "source_pdf": "Operation_ Negative One.pdf",
+      "source_pdf_sha256": "3040852aed07700e433bc7cd3307151309cc331a15403284879cf8425f4a5285",
+      "finding_count": 5,
+      "verified_count": 0,
+      "model_backend": "service",
+      "model_name": null,
+      "ono_commit": null,
+      "scanned_repository_commit": null,
+      "ground_truth_reference_commit": "53336e14a40a0b25acdb8edd8b65a813e5f61bda",
+      "ground_truth_reference_is_confirmed_scanned_commit": false,
+      "scan_started_at": "2026-12-03T01:57:11.401475Z",
+      "scan_completed_at": "2026-12-03T02:02:25.821899Z"
+    },
+    "nodejs-goof": {
+      "repository": "snyk-labs/nodejs-goof",
+      "scan_id": "scn_70eeb882cb25",
+      "status": "done",
+      "source_pdf": "Operation_ Negative One1.pdf",
+      "source_pdf_sha256": "eef16a347b8784f1c477daacc9d671c4c1c220da2677b9ff51452b79b44ef454",
+      "finding_count": 4,
+      "verified_count": 0,
+      "model_backend": "service",
+      "model_name": null,
+      "ono_commit": null,
+      "scanned_repository_commit": null,
+      "ground_truth_reference_commit": "add14ba59e98240d9e00a235dd7d42cd61ae9912",
+      "ground_truth_reference_is_confirmed_scanned_commit": false,
+      "scan_started_at": "2026-12-03T01:30:58.586775Z",
+      "scan_completed_at": "2026-12-03T01:40:46.180514Z"
+    }
+  },
+  "ground_truth_evidence": {
+    "vulnado": [
+      {
+        "cwe": "CWE-89",
+        "location": "src/main/java/com/scalesec/vulnado/User.java",
+        "sources": [
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/src/main/java/com/scalesec/vulnado/User.java#L47-L49",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/exercises/01-sql-injection.md"
+        ]
+      },
+      {
+        "cwe": "CWE-79",
+        "location": "client/index.html",
+        "sources": [
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/client/index.html#L62-L73",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/client/js/index.js#L26-L32",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/exercises/02-xss.md"
+        ]
+      },
+      {
+        "cwe": "CWE-918",
+        "location": "src/main/java/com/scalesec/vulnado/LinkLister.java",
+        "sources": [
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/src/main/java/com/scalesec/vulnado/LinkLister.java#L14-L16",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/exercises/03-ssrf.md"
+        ]
+      },
+      {
+        "cwe": "CWE-78",
+        "location": "src/main/java/com/scalesec/vulnado/Cowsay.java",
+        "sources": [
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/src/main/java/com/scalesec/vulnado/Cowsay.java#L7-L16",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/exercises/04-rce-reverse-shell.md"
+        ]
+      },
+      {
+        "cwe": "CWE-328",
+        "location": "src/main/java/com/scalesec/vulnado/Postgres.java",
+        "sources": [
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/src/main/java/com/scalesec/vulnado/Postgres.java#L62-L71",
+          "https://github.com/bbhunter/vulnado/blob/53336e14a40a0b25acdb8edd8b65a813e5f61bda/src/main/java/com/scalesec/vulnado/Postgres.java#L90-L98"
+        ]
+      }
+    ],
+    "nodejs-goof": [
+      {
+        "cwe": "CWE-79",
+        "location": "views/admin.ejs",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/views/admin.ejs#L17",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L80-L85",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md"
+        ]
+      },
+      {
+        "cwe": "CWE-79",
+        "location": "views/index.ejs",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/views/index.ejs#L18-L20",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/package.json",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/app.js#L74-L76",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md",
+          "https://security.snyk.io/vuln/npm%3Amarked%3A20150520"
+        ]
+      },
+      {
+        "cwe": "CWE-943",
+        "location": "routes/index.js",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L50-L57",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md"
+        ]
+      },
+      {
+        "cwe": "CWE-601",
+        "location": "routes/index.js",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L54-L57",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L67-L76",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md"
+        ]
+      },
+      {
+        "cwe": "CWE-78",
+        "location": "routes/index.js",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L165-L179"
+        ]
+      },
+      {
+        "cwe": "CWE-22",
+        "location": "routes/index.js",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/routes/index.js#L102-L120",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md"
+        ]
+      },
+      {
+        "cwe": "CWE-798",
+        "location": "app.js",
+        "sources": [
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/app.js#L42-L46",
+          "https://github.com/snyk-labs/nodejs-goof/blob/add14ba59e98240d9e00a235dd7d42cd61ae9912/README.md"
+        ]
+      }
+    ]
+  },
+  "review_notes": [
+    "Vulnado: the reported CWE-79 at client/login.html concerns a missing script integrity attribute; it is retained in results but is not evidence of the documented stored-comment XSS at client/index.html.",
+    "Vulnado: public subnet IP assignment alone is insufficient to establish the reported access-control vulnerability. This finding is retained but not made an expected ground-truth item.",
+    "Nodejs-goof: the report says Markdown has no sanitization, but reference app.js sets sanitize:true. The independent XSS ground truth is supported by the pinned marked 0.3.5 sanitization bypass advisory.",
+    "Nodejs-goof: the report trace cites service/adminService.js:7, which is commented out in the reference source. The active redirect sink is routes/index.js:74.",
+    "Missing Docker USER and missing CDN integrity findings are retained as reported results but excluded from this conservative application-vulnerability ground truth.",
+    "The benchmark matches exact CWE plus file-path substring; CWE-916 and CWE-328 are not aliases in its current matcher. The weak-MD5 item uses the general weak-hash CWE-328 with the password-specific alternative documented in its note.",
+    "Unmatched findings are extra/review items, not automatically false positives."
+  ],
+  "results_file": "ui-vulnado-nodejs-goof.json",
+  "ground_truth_file": "src/ono/benchmark/data/ground_truth.yaml"
+}

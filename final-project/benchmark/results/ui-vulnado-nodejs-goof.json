@@ -1,0 +1,114 @@
+{
+  "vulnado": [
+    {
+      "title": "External Script Loaded Without Integrity",
+      "severity": "high",
+      "cwe": "CWE-353",
+      "file": "client/index.html",
+      "line": 60,
+      "rung": 2,
+      "confidence": 0.8,
+      "description": "The external Handlebars script is loaded without an integrity attribute, allowing for potential script injection attacks. The script is used to compile a template that processes user input.",
+      "verified": false,
+      "scan_id": "scn_7825c55073c8"
+    },
+    {
+      "title": "SQL Injection",
+      "severity": "high",
+      "cwe": "CWE-89",
+      "file": "src/main/java/com/scalesec/vulnado/User.java",
+      "line": 49,
+      "rung": 2,
+      "confidence": 0.8,
+      "description": "The user input 'un' is directly included in the SQL query without proper sanitization, making the application vulnerable to SQL injection.",
+      "verified": false,
+      "scan_id": "scn_7825c55073c8"
+    },
+    {
+      "title": "Use of MD5 for Password Hashing",
+      "severity": "high",
+      "cwe": "CWE-328",
+      "file": "src/main/java/com/scalesec/vulnado/Postgres.java",
+      "line": 67,
+      "rung": 2,
+      "confidence": 0.8,
+      "description": "The insertUser method hashes passwords using MD5, which is vulnerable to collision attacks and should not be used for secure password storage.",
+      "verified": false,
+      "scan_id": "scn_7825c55073c8"
+    },
+    {
+      "title": "Public IP Assignment to Subnet",
+      "severity": "high",
+      "cwe": "CWE-1220",
+      "file": "reverse_shell/main.tf",
+      "line": 37,
+      "rung": 1,
+      "confidence": 0.8,
+      "description": "The 'map_public_ip_on_launch' attribute is set to true, allowing public IP addresses to be assigned to the subnet. This can expose the infrastructure to unauthorized access if proper security measures are not in place.",
+      "verified": false,
+      "scan_id": "scn_7825c55073c8"
+    },
+    {
+      "title": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "severity": "high",
+      "cwe": "CWE-79",
+      "file": "client/login.html",
+      "line": 43,
+      "rung": 1,
+      "confidence": 0.8,
+      "description": "The script tag for Handlebars.js in client/login.html does not include the 'integrity' attribute, which is necessary for ensuring the script's integrity and preventing cross-site scripting (XSS) attacks. This can lead to potential security vulnerabilities.",
+      "verified": false,
+      "scan_id": "scn_7825c55073c8"
+    }
+  ],
+  "nodejs-goof": [
+    {
+      "title": "Cross-Site Scripting (XSS) in redirectPage",
+      "severity": "high",
+      "cwe": "CWE-79",
+      "file": "views/admin.ejs",
+      "line": 17,
+      "rung": 2,
+      "confidence": 0.8,
+      "description": "The 'redirectPage' parameter is not sanitized before being embedded in the HTML template, allowing for Cross-Site Scripting (XSS) attacks.",
+      "verified": false,
+      "scan_id": "scn_70eeb882cb25"
+    },
+    {
+      "title": "Cross-Site Scripting (XSS)",
+      "severity": "high",
+      "cwe": "CWE-79",
+      "file": "views/index.ejs",
+      "line": 20,
+      "rung": 2,
+      "confidence": 0.8,
+      "description": "The application directly passes user input from 'todo.content' to the 'marked' function without any sanitization or escaping, which can lead to Cross-Site Scripting (XSS) vulnerabilities.",
+      "verified": false,
+      "scan_id": "scn_70eeb882cb25"
+    },
+    {
+      "title": "Dockerfile Missing USER Instruction",
+      "severity": "high",
+      "cwe": "CWE-269",
+      "file": "Dockerfile",
+      "line": 13,
+      "rung": 1,
+      "confidence": 0.8,
+      "description": "The Dockerfile does not specify a non-root user for the container, which could allow an attacker to gain root privileges if they exploit a vulnerability in the application.",
+      "verified": false,
+      "scan_id": "scn_70eeb882cb25"
+    },
+    {
+      "title": "Hardcoded Secret in Session Configuration",
+      "severity": "high",
+      "cwe": "CWE-798",
+      "file": "app.js",
+      "line": 43,
+      "rung": 1,
+      "confidence": 0.8,
+      "description": "The session secret 'keyboard cat' is hardcoded in app.js:43. This makes it vulnerable to session hijacking as the secret is not dynamically generated or securely managed.",
+      "verified": false,
+      "scan_id": "scn_70eeb882cb25"
+    }
+  ]
+}
