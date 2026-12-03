@@ -81,3 +81,25 @@ repos:
       - {cwe: CWE-915, location: "controllers/users_controller",    note: "mass assignment"}
       - {cwe: CWE-79,  location: "app/views",                       note: "XSS via html_safe / raw in views"}
       - {cwe: CWE-352, location: "app/",                            note: "CSRF (forgery protection disabled)"}
+
+  - key: dvws-node
+    name: Damn Vulnerable Web Services (Node)
+    language: javascript
+    source: "snoopysecurity/dvws-node wiki + test/vulnerabilities.test.js"
+    expected:
+      - {cwe: CWE-943,  location: "controllers/notebook.js",        note: "NoSQL injection ($where) in note search"}
+      - {cwe: CWE-89,   location: "controllers/passphrase.js",      note: "SQL injection in passphrase save/get"}
+      - {cwe: CWE-78,   location: "controllers/notebook.js",        note: "command injection in sysinfo"}
+      - {cwe: CWE-643,  location: "controllers/notebook.js",        note: "XPath injection in release"}
+      - {cwe: CWE-611,  location: "soapserver/dvwsuserservice.js",  note: "XXE in the SOAP user service"}
+      - {cwe: CWE-918,  location: "rpc_server.js",                  note: "SSRF in XML-RPC checkuptime"}
+      - {cwe: CWE-22,   location: "controllers/storage.js",         note: "path traversal in download"}
+      - {cwe: CWE-601,  location: "controllers/users.js",           note: "open redirect in logout"}
+      - {cwe: CWE-79,   location: "soapserver/dvwsuserservice.js",  note: "XML XSS in admin user search"}
+      - {cwe: CWE-502,  location: "controllers/passphrase.js",      note: "node-serialize deserialization in export"}
+      - {cwe: CWE-90,   location: "controllers/users.js",           note: "LDAP injection in ldap-search"}
+      - {cwe: CWE-91,   location: "controllers/users.js",           note: "XML injection in profile export/import"}
+      - {cwe: CWE-91,   location: "soapserver/dvwsuserservice.js",  note: "SOAP injection (status spoofing)"}
+      - {cwe: CWE-117,  location: "controllers/users.js",           note: "CRLF log injection at login"}
+      - {cwe: CWE-73,   location: "graphql/schema.js",              note: "GraphQL arbitrary file write"}
+      - {cwe: CWE-1321, location: "controllers/storage.js",         note: "prototype pollution via merge"}

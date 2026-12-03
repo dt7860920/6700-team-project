@@ -1,0 +1,14 @@
+{
+  "dvws-node": [
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-78", "severity": "critical", "file": "controllers/notebook.js", "line_range": [78, 78], "rung": 2, "verified": false, "title": "Arbitrary Command Execution"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-89", "severity": "high", "file": "controllers/passphrase.js", "line_range": [45, 45], "rung": 4, "verified": true, "title": "SQL Injection"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-91", "severity": "high", "file": "controllers/users.js", "line_range": [220, 220], "rung": 3, "verified": true, "title": "XML Injection in exportProfileXml"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-611", "severity": "high", "file": "controllers/notebook.js", "line_range": [233, 233], "rung": 2, "verified": false, "title": "XML External Entity (XXE) Vulnerability"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-502", "severity": "high", "file": "controllers/passphrase.js", "line_range": [96, 96], "rung": 2, "verified": false, "title": "Deserialization of Untrusted Data"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-79", "severity": "high", "file": "controllers/users.js", "line_range": [45, 45], "rung": 2, "verified": false, "title": "Cross-Site Scripting (XSS)"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-91", "severity": "high", "file": "controllers/users.js", "line_range": [218, 218], "rung": 2, "verified": false, "title": "XML Injection in exportProfileXml"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-79", "severity": "high", "file": "soapserver/dvwsuserservice.js", "line_range": [81, 81], "rung": 2, "verified": false, "title": "Cross-Site Scripting (XSS) in XML Response"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-89", "severity": "high", "file": "controllers/passphrase.js", "line_range": [59, 59], "rung": 1, "verified": false, "title": "SQL Injection"},
+    {"scan_id": "scn_df29279af285", "cwe": "CWE-611", "severity": "high", "file": "soapserver/dvwsuserservice.js", "line_range": [53, 53], "rung": 1, "verified": false, "title": "XML External Entity (XXE) Injection"}
+  ]
+}
